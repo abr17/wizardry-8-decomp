@@ -53,6 +53,18 @@ unsigned char IntroScreenEnter(void)
     SetClippingRegionAndImageWidth(CanvasFrameBufferPitch(), 0, 0, 0x280, 0x1e0);
     SetFontDestBuffer(FRAME_BUFFER, 0, 0, 0x280, 0x1e0, 0);
     ClearSurfaceRect(0, 0, 0x280, 0x1e0);
+    /* Mod (videos on the canvas): the player writes 5:5:5 pixels with bit 15 clear. The
+       main game leaves the 2D layer in its 1-bit-alpha mode (MainGameScreenEnter), where
+       such pixels are holes, so the one video entered straight from the game
+       (darkend.bik) stayed invisible behind the last game frame. Every other way into
+       this screen has the alpha test off already; the main game turns it on again in
+       its own enter. The whole canvas is marked for upload as well: on a canvas 640
+       wide nothing does that when the game is left, and the layer could show the
+       game's last 2D picture until the first video frame. */
+    if (DisplayVideosOnCanvas()) {
+        SetPrimarySurfaceTextureHint2Enabled(false);
+        InvalidateCanvas(0);
+    }
     if (g_intro_video_index == 0 && g_settings.intro_seen && !g_status.intro_shown) {
         return 1;
     }

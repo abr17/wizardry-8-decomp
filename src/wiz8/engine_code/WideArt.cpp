@@ -3,11 +3,14 @@
 #include "wiz8/wide_art.h"
 #include "wiz8/canvas.h"
 #include "wiz8/layouts/screen_state.h"
+#include "wiz8/local_code/Gameloop.h"
+#include "wiz8/local_screens/CharacterScreen.h"
 
 #include "wiz8/wiz8_windows.h"
 #include "Types.h"
 #include "himage.h"
 #include "FileMan.h"
+#include "shading.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -45,6 +48,7 @@ unsigned short* s_overlay;  /* BuildWideFullscreenOverlay buffer (W x 480, perma
 const char WINGS_PATH[] = "Data\\Wide\\WideFrame.sti";
 bool s_wings_on;                 /* the wings are currently in the side bars */
 unsigned int s_wings_clear_count; /* CanvasSideBarsClearCount() at the time of drawing */
+bool s_wings_shaded; /* the wings in the bars are darkened (UpdateWideSideWingsShade) */
 
 /* UI window screens made of marble panels, whose margins are covered by
    wings. Main screen (layout A), menu, loading, credits - no. */
@@ -267,14 +271,11 @@ void ReleaseWideFullscreenArt(void)
     InvalidateCanvasSideBars(0);
 }
 
-void UpdateWideSideWings(int screen)
+namespace {
+
+/* Copy the wings image into both side bars, as it is in the file (not darkened). */
+void PaintWideSideWings()
 {
-    if (g_canvas_ox <= 0 || s_on_canvas || CanvasWideLayoutActive() || !ScreenWantsWings(screen)) {
-        return;
-    }
-    if (s_wings_on && s_wings_clear_count == CanvasSideBarsClearCount()) {
-        return; /* they are there and nobody wiped them */
-    }
     const unsigned short* pixels = FindWideFullscreenArt(WINGS_PATH);
     if (pixels == 0) {
         return; /* no wings file for this width - black margins, as before */
@@ -295,7 +296,63 @@ void UpdateWideSideWings(int screen)
     }
     UnlockPrimarySurface();
     s_wings_on = true;
+    s_wings_shaded = false;
     s_wings_clear_count = CanvasSideBarsClearCount();
+    InvalidateCanvasSideBars(0);
+}
+
+} // namespace
+
+void UpdateWideSideWings(int screen)
+{
+    if (g_canvas_ox <= 0 || s_on_canvas || CanvasWideLayoutActive() || !ScreenWantsWings(screen)) {
+        return;
+    }
+    if (s_wings_on && s_wings_clear_count == CanvasSideBarsClearCount()) {
+        return; /* they are there and nobody wiped them */
+    }
+    PaintWideSideWings();
+}
+
+void UpdateWideSideWingsShade(void)
+{
+    if (!s_wings_on || s_wings_clear_count != CanvasSideBarsClearCount()) {
+        s_wings_shaded = false; /* no wings in the bars, or they were wiped */
+        return;
+    }
+    /* The voice sample is the character screen's only dialog with response 1, and the page
+       darkens its window right before it opens that dialog. Once dark, the window stays dark
+       until the screen has no dialog at all: only then does the screen repaint it. */
+    const W8CharacterScreen* screen =
+        g_current_screen_state.id == W8_SCREEN_CHARACTER ? g_character_screen : 0;
+    bool wanted =
+        screen != 0 && screen->m_dialog != 0 && (s_wings_shaded || screen->m_dialog_response == 1);
+    if (wanted == s_wings_shaded) {
+        return;
+    }
+    if (!wanted) {
+        PaintWideSideWings(); /* bright again: the image's own pixels */
+        return;
+    }
+    unsigned int pitch = 0;
+    unsigned char* surface = static_cast<unsigned char*>(LockPrimarySurfaceFull(&pitch));
+    if (surface == 0) {
+        return;
+    }
+    /* The game's own table: Blt16BPPBufferShadowRect darkens the window by looking every
+       pixel up in it, so a wing pixel gets the value the same pixel would get there. */
+    const int right = g_canvas_ox + W8_GAME_W;
+    for (int y = 0; y < W8_GAME_H; ++y) {
+        // reinterpret-ok: a row of the locked 16-bit surface
+        unsigned short* line =
+            reinterpret_cast<unsigned short*>(surface + static_cast<size_t>(y) * pitch);
+        for (int x = 0; x < g_canvas_ox; ++x) {
+            line[x] = ShadeTable[line[x]];
+            line[right + x] = ShadeTable[line[right + x]];
+        }
+    }
+    UnlockPrimarySurface();
+    s_wings_shaded = true;
     InvalidateCanvasSideBars(0);
 }
 

@@ -353,19 +353,32 @@ static void MapRectToOutput(int left, int top, int right, int bottom, w8_ulong w
     out[3] = static_cast<w8_ulong>(bottom - top) * height / 480;
 }
 
+/* Mod (videos on the canvas): set when a video ends (FinishVideoPresentation). The next
+   frame then starts on a black back buffer (the original's was cleared too, when it
+   opened the renderer again). The videos share the back buffer with the game now, so
+   without this the last video frame stayed wherever that next frame draws nothing: on a
+   canvas 640 wide, around the 3D view in the one frame the main game renders before the
+   fade after the Dark Savant ending video. Once is enough: the driver keeps one target. */
+static bool s_clear_back_buffer_once;
+
 /* Paint the canvas side bars (outside the 640 window) black in the back buffer
    at the start of a frame. The 2D canvas is transparent there in game screens
    (alpha test on), so without this the bars would show whatever the previous
    frames left behind. A widened world pass (Hor+) draws over them afterwards. */
 static void ClearCanvasSideBars(const srVector3T<float>& clear_color)
 {
-    if (g_canvas_ox <= 0) {
+    bool whole_back_buffer = CanvasWideLayoutActive();
+    if (s_clear_back_buffer_once) {
+        s_clear_back_buffer_once = false;
+        whole_back_buffer = true;
+    } else if (g_canvas_ox <= 0) {
         return;
     }
     w8_ulong width = g_gerd->getWidth();
     w8_ulong height = g_gerd->getHeight();
-    if (CanvasWideLayoutActive()) {
-        /* Layout A: the widened 3D view reaches into the bars, so they cannot
+    if (whole_back_buffer) {
+        /* The first frame after a video (above), at any canvas width. And
+           layout A: the widened 3D view reaches into the bars, so they cannot
            be cleared blindly; clear the whole back buffer instead. The world
            and sky passes draw over their (widened) viewport afterwards, and
            any spot the opaque HUD leaves uncovered (a centered sub-screen in
@@ -747,6 +760,52 @@ static void SetSettingsWindowClientRect(void)
     g_window_rect.bottom = g_window_rect.top + height;
 }
 
+/* ---- Mod: full screen (1.0.3) ----
+   Full screen opens the output in a display mode of the chosen size (srGERD::getDisplayMode,
+   openWindow(mode)), as the original does, and the render driver decides how that mode is
+   shown. The patch's driver, srDD_D3D11 (3DVideo.CFG line 1, Canvas.cpp), by default leaves
+   the monitor in its own mode and scales the picture to fit it, keeping the proportions, with
+   black bars (FullscreenPresent=borderless in its ini; OutputRect in Canvas.cpp, which the
+   mouse code follows, computes the same rectangle). It does so on Windows and under Wine
+   alike, so the monitor never switches and nothing stays switched after a crash. Up to 1.0.2
+   dgVoodoo did this on Windows, and under Wine the patch replaced srDD_DirectX7's flipFrame
+   to scale the picture itself; both are gone with that driver. */
+
+/* The reason in wiz8wide.log when full screen was opened borderless for this launch instead
+   (the ini is not changed): the render driver does not list the mode (ini edited by hand,
+   monitor changed). */
+static void NoteUnsupportedFullscreen(void)
+{
+    char text[160];
+    _snprintf(text, sizeof(text), "[Display] fullscreen %dx%dx%d not supported, using borderless",
+              g_screen_width, g_screen_height, g_screen_depth);
+    text[sizeof(text) - 1] = '\0';
+    CanvasLogLine(text);
+}
+
+/* After a full-screen open: the mode's size for OutputRect, and the picture's place in
+   wiz8wide.log (the Linux bench's click640 reads the last such line). */
+static void NoteFullscreenOutput(void)
+{
+    CanvasSetScaledOutputSize(g_screen_width, g_screen_height);
+    RECT client;
+    if (!GetClientRect(ghWindow, &client)) {
+        SetRect(&client, 0, 0, 0, 0);
+    }
+    int left = 0;
+    int top = 0;
+    int width = 0;
+    int height = 0;
+    CanvasOutputRect(&left, &top, &width, &height);
+    char text[256];
+    _snprintf(text, sizeof(text),
+              "[Display] fullscreen %dx%d: scaled into %dx%d at (%d,%d) of the %dx%d window",
+              g_screen_width, g_screen_height, width, height, left, top,
+              static_cast<int>(client.right), static_cast<int>(client.bottom));
+    text[sizeof(text) - 1] = '\0';
+    CanvasLogLine(text);
+}
+
 bool VideoFullscreenSizeSupported(int width, int height)
 {
     if (g_gerd == 0) {
@@ -927,6 +986,21 @@ unsigned char InitializePrimaryDirectDrawSurface(void)
     return 1;
 }
 
+/* Mod: whether text starts with prefix, the letters A-Z compared without case. It stands in
+   for _strnicmp(text, prefix, strlen(prefix)) == 0: code that runs in wiz8hy.dll must not
+   call the C runtime's locale-dependent functions (see SameTextAscii in Canvas.cpp). */
+static bool StartsWithAscii(const char* text, const char* prefix)
+{
+    for (; *prefix != '\0'; ++text, ++prefix) {
+        char x = *text >= 'A' && *text <= 'Z' ? static_cast<char>(*text + 32) : *text;
+        char y = *prefix >= 'A' && *prefix <= 'Z' ? static_cast<char>(*prefix + 32) : *prefix;
+        if (x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Selects and starts the configured SurRender display driver, binds it to the
    top-level window, and retains the final 3DVideo.CFG line for the later sound
    manager.  Driver and API names come from the SR export table and retail
@@ -945,7 +1019,9 @@ unsigned char InitializeVideoDevice(void)
         return 1;
     }
 
-    config = fopen("3DVideo.CFG", "r");
+    /* The path /VIDEOCFG sets (VideoSetConfigFile), 3DVideo.CFG by default: retail 0x004222CD
+       pushes g_video_config_file for this fopen. */
+    config = fopen(VideoGetConfigFile(), "r");
     if (config) {
         fgets(device, sizeof(device), config);
         newline = strchr(device, '\r');
@@ -974,7 +1050,10 @@ unsigned char InitializeVideoDevice(void)
         fclose(config);
     }
 
-    _chdir("DLL");
+    /* Mod: SetCurrentDirectoryA where the original calls _chdir. This function now runs in the
+       patch's DLL, whose C runtime is not the one the game started with; the Windows call
+       does the same change of folder without it. */
+    SetCurrentDirectoryA("DLL");
     srInit();
     srConfig.set("DD_DIRECTX7", "DisablePrimaryHEL=1 DisableAttachedSecondaryDevices=1 "
                                 "DisableDetachedSecondaryDevices=1 DisableNonDisplayDevices=1");
@@ -984,9 +1063,23 @@ unsigned char InitializeVideoDevice(void)
     sprintf(driver_name, "srDD_%s", device);
     devices.addString(driver_name);
     g_gerd = srGERD::loadDevice(devices, 0);
-    _chdir("..");
+    SetCurrentDirectoryA("..");
     if (!g_gerd) {
-        ShutdownWithErrorBox("Video device cannot be started. Please re-run 3DSetup.");
+        /* Mod: the original's text sent the player to 3DSetup, which cannot help: the patch
+           names its own driver in 3DVideo.CFG at every start (Canvas.cpp). SurRender does not
+           tell why a driver did not start, so the text names the three reasons: the file is
+           missing, it cannot be loaded, or it found no graphics device. */
+        char text[640];
+        _snprintf(text, sizeof(text),
+                  "Video device cannot be started: the render driver Dll\\%s.dll is missing, "
+                  "could not be loaded or found no graphics device it can use.\n\n"
+                  "The widescreen patch draws the game through its own Direct3D 11 driver, "
+                  "Dll\\srDD_D3D11.dll. If that file is missing, reinstall the patch. The driver "
+                  "needs a graphics card of the Direct3D 10 class or newer and current graphics "
+                  "drivers; its log, Dll\\srDD_D3D11.log, says what it found.",
+                  driver_name);
+        text[sizeof(text) - 1] = '\0';
+        ShutdownWithErrorBox(text);
         return 0;
     }
 
@@ -994,7 +1087,8 @@ unsigned char InitializeVideoDevice(void)
     g_gerd->createContext(reinterpret_cast<w8_ulong_ptr>(ghWindow));
     OpenRendererWindow();
     srAssertSetFunc(AssertFailureHandler);
-    if (_strnicmp(sound_provider, "none", 4) == 0) {
+    /* Mod: the original compares with _strnicmp(sound_provider, "none", 4). */
+    if (StartsWithAscii(sound_provider, "none")) {
         gfEnableStartup = FALSE;
     } else {
         Sound3DSetProvider(sound_provider);
@@ -1011,7 +1105,10 @@ unsigned char OpenRendererWindow(void)
     srGERD::e_error error;
     w8_long mode;
     LPSTR error_message;
+    bool scaled = false;      /* Mod: the output was opened in a display mode */
+    bool unsupported = false; /* Mod: the render driver gave no display mode for full screen */
 
+    CanvasSetScaledOutputSize(0, 0); /* Mod: only a full-screen open sets it (NoteFullscreenOutput) */
     if (!g_fullscreen) {
         SetLastError(0);
         SetWindowLongA(ghWindow, GWL_STYLE,
@@ -1040,30 +1137,46 @@ unsigned char OpenRendererWindow(void)
         if (DisplayBorderlessEnabled()) {
             /* Borderless: the same popup window at monitor size, but the output
                is opened with mode -1 - SurRender's windowed opener, sized to the
-               client rectangle (= the monitor), DDSCL_NORMAL, no SetDisplayMode.
+               client rectangle (= the monitor), no display mode asked for.
                The 3DVideo.CFG resolution never switches the monitor. */
             mode = -1;
         } else {
+            /* Full screen, on Windows and under Wine alike: a display mode of the chosen
+               size; the render driver shows it ("Mod: full screen" above). */
             mode = g_gerd->getDisplayMode(g_screen_width, g_screen_height, g_screen_depth);
             if (mode == -1) {
                 /* Mod: the mode is not available (ini edited by hand, monitor changed) - do not
                    quit the game, open borderless for this launch instead. */
-                char text[160];
-                _snprintf(text, sizeof(text),
-                          "[Display] fullscreen %dx%dx%d not supported, using borderless",
-                          g_screen_width, g_screen_height, g_screen_depth);
-                text[sizeof(text) - 1] = '\0';
-                CanvasLogLine(text);
+                unsupported = true;
                 DisplayForceMode(W8_DISPLAY_BORDERLESS);
-                mode = -1;
             }
         }
         SetEnvironmentVariableA("FX_GLIDE_NO_SPLASH", "1");
         error = g_gerd->openWindow(mode);
+        scaled = error == 0 && mode != -1;
+        if (unsupported && error != srGERD::ERROR_NO_CONTEXT) {
+            /* Mod: the reason is logged after the open, because only the open tells a missing
+               mode from a missing device context: without one (createContext failed)
+               getDisplayMode finds no mode whatever the size, and the open returns
+               ERROR_NO_CONTEXT. Then the mode is not what is wrong, and the box below is the
+               message. */
+            NoteUnsupportedFullscreen();
+        }
     }
     if (error != 0) {
-        ShutdownWithErrorBox("Could not open video output device.");
+        /* Mod: the patch's render driver writes what failed to its log. */
+        ShutdownWithErrorBox("Could not open video output device. See the log of the widescreen "
+                             "patch's render driver, Dll\\srDD_D3D11.log.");
         return 0;
+    }
+    if (scaled) {
+        NoteFullscreenOutput();
+    } else {
+        /* Mod: every open names its output in wiz8wide.log (a full-screen one has its own
+           line, NoteFullscreenOutput), so the last such line tells where the picture is now,
+           also after a switch in Options; the Linux bench's click640 reads it. */
+        CanvasLogLine(g_fullscreen ? "[Display] output: borderless, no scaling"
+                                   : "[Display] output: window, no scaling");
     }
     g_flush_pending = true;
     return 1;
@@ -1119,8 +1232,10 @@ unsigned char FinishVideoPresentation(void)
     if (DisplayVideosOnCanvas()) {
         /* Mod (videos on the canvas, see BeginVideoPresentation): nothing was torn
            down; just make the next screen redraw the whole canvas over the last video
-           frame. */
+           frame, and start its first frame on a black back buffer
+           (s_clear_back_buffer_once). */
         InvalidateCanvas(0);
+        s_clear_back_buffer_once = true;
         return 1;
     }
     /* The original's exclusive-mode path, unreachable since 1.0.1 (as above). */
@@ -1482,6 +1597,9 @@ void RenderFrame(void)
     SyncSystemCursor();
     RenderFastHelp();
     UpdateRegionHelp();
+    /* Mod (wide canvas): the stone wings darken and brighten with the character screen's
+       window (wide_art.h), before the changed cells go to the texture. */
+    UpdateWideSideWingsShade();
     FlushDirtyTiles();
     if (g_gerd != 0) {
         g_gerd->resetStatistics();

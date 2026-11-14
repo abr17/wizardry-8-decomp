@@ -55,6 +55,16 @@ bool WideFullscreenArtOnCanvas(void);
    W = 640 - nothing. ReleaseWideFullscreenArt removes them on a screen change. */
 void UpdateWideSideWings(int screen);
 
+/* The wings darken together with the screen. The character screen darkens its whole 640
+   window while a voice sample plays (the original shades the window when the sample is
+   started and repaints it when the sample's dialog is gone), and the wings beside it would
+   stay bright. This shades the wings in both bars with the game's own shade table while that
+   dialog is up, and paints them afresh when the screen has no dialog any more. Called from
+   RenderFrame right before the changed cells go to the texture, so the bars change in the
+   same frame as the window. Does nothing without wings in the bars, and nothing on any
+   other screen. */
+void UpdateWideSideWingsShade(void);
+
 /* Marble inset (2026-10-16): cover the canvas rectangle [left, right) x
    [top, bottom) with wing marble. bevels: like the window zone layout gaps -
    the left half is the left edge of the right wing (bevel next to the left neighbor), the right half is

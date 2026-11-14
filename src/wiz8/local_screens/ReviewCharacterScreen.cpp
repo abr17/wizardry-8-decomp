@@ -2598,8 +2598,9 @@ void BeginScreenFade(int fade_to_black, int fade_out, int duration, void (*callb
         color.z = 0.0f;
     }
     color.w = 1.0f;
-    /* Layout A: the quad covers the whole wide canvas, HUD side bars included
-       (retail / no layout: 640x480 at the centered window, as before). */
+    /* Wide canvas: the quad covers the whole canvas, HUD side bars included, also when
+       it is made on another screen than the main one (FullscreenQuadWidth); without
+       side bars 640x480 at the window, as in the original. */
     g_fade_overlay = CreateColoredPolygonSprite(FullscreenQuadWidth(), 0x1e0, &color, true);
     {
         CanvasOriginScope quad_scope(FullscreenQuadOrigin());

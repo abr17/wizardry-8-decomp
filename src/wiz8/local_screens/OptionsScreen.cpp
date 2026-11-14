@@ -39,6 +39,7 @@
 #include "wiz8/text_input.h"
 #include "wiz8/local_code/Strings.h"
 #include "wiz8/canvas.h"
+#include "wiz8/wide_art.h"
 #include "wiz8/experimental.h"
 #include "wiz8/russian_text.h"
 #include "wiz8/layouts/world.h"
@@ -1792,6 +1793,10 @@ void W8OptionsScreen::Redraw()
 {
     if (m_redraw_pending) {
         ClearPrimarySurface();
+        /* Mod (wide canvas): the clear wiped the stone wings in the side bars as well. Paint
+           them again before this frame is shown; without it their inner edge is black for
+           one frame (no effect while the wide window layout is on: no wings then). */
+        UpdateWideSideWings(W8_SCREEN_OPTIONS);
         ClearSurfaceRect(0, 0, 640, 480);
         if (CanvasWideLayoutActive()) {
             /* Mod (wide windows): left column at the left canvas edge, the whole

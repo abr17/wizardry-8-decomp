@@ -72,8 +72,10 @@ void DisplayResolutionSetting(int* width, int* height);
 /* What is currently selected in the settings (may differ from what the game was started with). */
 void DisplaySaveSettings(int mode, int width, int height);
 void DisplayPendingSettings(int* mode, int* width, int* height);
-/* Before video starts: 3DVideo.CFG = DirectX7, the chosen resolution, 32 bits
-   (the sound line is kept) - 3D Setup is no longer needed. */
+/* Before video starts: 3DVideo.CFG = D3D11 (the patch's render driver, srDD_D3D11.dll),
+   the chosen resolution, 32 bits (the sound line is kept) - 3D Setup is no longer needed.
+   A read-only file is made writable; when the file still cannot be written, wiz8wide.log
+   says so and the game starts with what the file names. */
 void DisplayPrepareVideoConfig(void);
 /* Make the settings selection current (for switching without a restart) and
    rewrite 3DVideo.CFG. */
@@ -84,11 +86,14 @@ void DisplayDesktopWorkArea(struct tagRECT* work); /* RECT */
 /* For this launch only: /WINDOW on the command line or a fallback after an
    unsupported full-screen mode (the ini is not changed). */
 void DisplayForceMode(int mode);
-/* Video2.cpp: the monitor supports this full-screen mode (SurRender). */
+/* Video2.cpp: the render driver lists this size as a 32-bit full-screen mode (SurRender's
+   getDisplayMode; srDD_D3D11 lists every 32-bit mode of the display, on Windows and under
+   Wine). */
 bool VideoFullscreenSizeSupported(int width, int height);
 /* OptionsScreen.cpp: walk the monitor's mode list on a worker thread (it takes ~1 s). */
 void StartScreenSizeScan(void);
-/* Canvas width W that CanvasInitialize would pick for this output. */
+/* Canvas width W for an output of this size: [Canvas] Width, or with auto by the aspect
+   ratio. CanvasInitialize picks W with it. */
 int CanvasWidthForOutput(int width, int height);
 /* Video2.cpp: apply the display mode and resolution from the settings right away.
    false - a different canvas width is needed (different screen aspect ratio): then
@@ -194,6 +199,17 @@ unsigned int CanvasFrameBufferPitch(void);
 void CanvasScreenToCanvas(int screen_x, int screen_y, int* canvas_x, int* canvas_y);
 void CanvasCanvasToScreen(int canvas_x, int canvas_y, int* screen_x, int* screen_y);
 bool CanvasMouseScaleEnabled(void);
+
+/* Where the picture is in the game window's client area, the rectangle both
+   conversions above use: the whole client area, or in full screen the centered
+   rectangle of the chosen resolution's aspect ratio (black bars around it, drawn by
+   the render driver, srDD_D3D11). false - no window yet. */
+bool CanvasOutputRect(int* left, int* top, int* width, int* height);
+/* Video2.cpp, OpenRendererWindow: the size of the display mode the output is open in,
+   which the render driver fits into the window and whose proportions CanvasOutputRect
+   then keeps; 0, 0 - a window or borderless, no bars (the whole client area, also with
+   Mode=fullscreen after the full-screen key). */
+void CanvasSetScaledOutputSize(int width, int height);
 
 /* Whether mouse coordinate conversion is on at all (canvas wider than 640 or MouseScale).
    If not, all mouse paths work exactly as in the original. */

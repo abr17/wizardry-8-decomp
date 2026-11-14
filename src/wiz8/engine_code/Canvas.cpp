@@ -271,10 +271,10 @@ int DisplayModeSetting(void)
 bool DisplayVideosOnCanvas(void)
 {
     /* Bink videos via the 2D canvas (without switching the monitor to 640x480) in every
-       mode. Full screen used to play them as the original (exclusive 640x480): with
-       dgVoodoo keeping the monitor's own mode (ScalingMode = stretched_ar) that made the
-       picture go black and jump from the chosen resolution's shape to 4:3 and back at the
-       start and the end of every video. */
+       mode. Full screen used to play them as the original (exclusive 640x480): with the
+       monitor kept in its own mode (dgVoodoo then, srDD_D3D11 now) that made the picture go
+       black and jump from the chosen resolution's shape to 4:3 and back at the start and the
+       end of every video. */
     return true;
 }
 
@@ -304,6 +304,7 @@ int CanvasWidthForOutput(int width, int height)
     if (!SameTextAscii(value, "auto") && value[0] != '\0') {
         return NormalizeWidth(atoi(value));
     }
+    /* auto: by the output's aspect ratio, 16:9 (1.78) and wider -> 856, 16:10 (1.6) -> 768. */
     const double aspect = static_cast<double>(width) / (height > 0 ? height : 1);
     return aspect >= 1.70 ? 856 : (aspect >= 1.55 ? 768 : W8_GAME_W);
 }
@@ -352,6 +353,30 @@ void DisplaySaveSettings(int mode, int width, int height)
     WritePrivateProfileStringA("Display", "ScreenHeight", value, ini);
 }
 
+/* The render driver of the patch, line 1 of 3DVideo.CFG: SurRender loads Dll\srDD_<name>.dll
+   (InitializeVideoDevice). Since 1.0.3 the patch's own Direct3D 11 driver, srDD_D3D11.dll, which
+   the installer puts next to the game's drivers; before, the game's DirectX7 driver through
+   dgVoodoo. It is written at every start, whatever the file named before: the patch is built
+   and tested with this driver only. */
+static const char kRenderDevice[] = "D3D11";
+
+/* Writes the five lines of 3DVideo.CFG: the patch's driver, the size, 32 bits and the sound
+   line. false - the file could not be opened or not all of it was written. */
+static bool WriteVideoConfig(int width, int height, const char* sound)
+{
+    FILE* config = fopen("3DVideo.CFG", "w");
+    if (config == 0) {
+        return false;
+    }
+    bool written =
+        fprintf(config, "%s\n%d\n%d\n32\n%s\n", kRenderDevice, width, height, sound) >= 0;
+    /* The text may still be in the stream's buffer: fclose reports a write that failed. */
+    if (fclose(config) != 0) {
+        written = false;
+    }
+    return written;
+}
+
 void DisplayPrepareVideoConfig(void)
 {
     int width;
@@ -386,17 +411,27 @@ void DisplayPrepareVideoConfig(void)
         }
         fclose(config);
     }
-    if (SameTextAscii(device, "DirectX7") && old_w == width && old_h == height && old_depth == 32) {
+    if (SameTextAscii(device, kRenderDevice) && old_w == width && old_h == height && old_depth == 32) {
         return;
     }
-    config = fopen("3DVideo.CFG", "w");
-    if (config != 0) {
-        fprintf(config, "DirectX7\n%d\n%d\n32\n%s\n", width, height, sound);
-        fclose(config);
+    bool written = WriteVideoConfig(width, height, sound);
+    if (!written) {
+        /* A read-only file cannot be opened for writing: clear the attribute and try once
+           more. */
+        const DWORD attributes = GetFileAttributesA("3DVideo.CFG");
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0 &&
+            SetFileAttributesA("3DVideo.CFG", attributes & ~FILE_ATTRIBUTE_READONLY)) {
+            written = WriteVideoConfig(width, height, sound);
+        }
     }
+    /* When the file still cannot be written, its readers (ReadOutputSize,
+       InitializeVideoDevice) get what is in it: the game starts with the driver and the size it
+       names, and the log must not say otherwise. */
     _snprintf(s_video_config_note, sizeof(s_video_config_note),
-              "[Display] 3DVideo.CFG rewritten: %s %dx%dx%d -> DirectX7 %dx%dx32", device, old_w,
-              old_h, old_depth, width, height);
+              written ? "[Display] 3DVideo.CFG rewritten: %s %dx%dx%d -> %s %dx%dx32"
+                      : "[Display] 3DVideo.CFG could not be written: it had %s %dx%dx%d, the "
+                        "patch needs %s %dx%dx32",
+              device, old_w, old_h, old_depth, kRenderDevice, width, height);
     s_video_config_note[sizeof(s_video_config_note) - 1] = '\0';
 }
 
@@ -624,6 +659,7 @@ void CanvasInitialize(void)
     PathNextToExe("wiz8wide.log", log_path, sizeof(log_path));
     FILE* log = fopen(log_path, "w");
 
+    /* The Width value as written, for the log; CanvasWidthForOutput turns it into W. */
     GetPrivateProfileStringA("Canvas", "Width", "auto", value, sizeof(value), ini);
     s_hor_plus = GetPrivateProfileIntA("Canvas", "HorPlus", 1, ini) != 0;
     /* -1 = key not set: decided below, once the width is known. */
@@ -635,24 +671,18 @@ void CanvasInitialize(void)
     ReadOutputSize(&out_w, &out_h, &source);
     double aspect = static_cast<double>(out_w) / out_h;
 
-    int width;
-    if (_stricmp(value, "auto") == 0 || value[0] == '\0') {
-        /* Output aspect ratio: 16:9 (1.78) and wider -> 856, 16:10 (1.6) -> 768. */
-        width = aspect >= 1.70 ? 856 : (aspect >= 1.55 ? 768 : W8_GAME_W);
-    } else {
-        width = NormalizeWidth(atoi(value));
-    }
+    const int width = CanvasWidthForOutput(out_w, out_h);
 
     g_canvas_w = width;
     g_canvas_ox = (width - W8_GAME_W) / 2;
     g_canvas_cols = width / W8_DIRTY_CELL;
     g_canvas_cells = g_canvas_cols * W8_CANVAS_ROWS;
     s_draw_origin = g_canvas_ox; /* 2D is drawn into the centered window */
-    /* By default mouse scaling is on for a wide canvas and in full screen: there
-       dgVoodoo (ScalingMode = stretched_ar) keeps the monitor's own mode and shows the
-       picture with black bars, so screen pixels no longer match the game's. In a
-       W = 640 window or borderless the mouse works exactly as in the original
-       (regression reference). */
+    /* By default mouse scaling is on for a wide canvas and in full screen: there the
+       render driver (srDD_D3D11, FullscreenPresent=borderless) keeps the monitor's own
+       mode and shows the picture with black bars, so screen pixels no longer match the
+       game's. In a W = 640 window or borderless the mouse works exactly as in the
+       original (regression reference). */
     s_mouse_scale = mouse_scale < 0
                         ? (g_canvas_w > W8_GAME_W || DisplayModeSetting() == W8_DISPLAY_FULLSCREEN)
                         : (mouse_scale != 0);
@@ -670,14 +700,18 @@ void CanvasInitialize(void)
     text[sizeof(text) - 1] = '\0';
     CanvasLog(log, text);
     {
+        /* Full screen: the output is opened in a display mode of the chosen size, and how
+           that mode is shown is the render driver's business (srDD_D3D11 by default keeps
+           the monitor's mode and scales the picture, Video2.cpp OpenRendererWindow). */
         static const char* const modes[] = {
             "borderless: popup window at monitor size, no display mode switch",
-            "fullscreen: exclusive display mode switch", "window: framed window"};
+            "fullscreen: the render driver's full screen at the chosen resolution",
+            "window: framed window"};
+        const char* mode_text = modes[DisplayModeSetting()];
         int screen_w;
         int screen_h;
         DisplayResolutionSetting(&screen_w, &screen_h);
-        _snprintf(text, sizeof(text), "[Display] Mode=%s, %dx%d", modes[DisplayModeSetting()],
-                  screen_w, screen_h);
+        _snprintf(text, sizeof(text), "[Display] Mode=%s, %dx%d", mode_text, screen_w, screen_h);
         text[sizeof(text) - 1] = '\0';
         CanvasLog(log, text);
         if (s_video_config_note[0] != '\0') {
@@ -768,11 +802,31 @@ static int CeilDiv(long long a, long long b)
     return -FloorDiv(-a, b);
 }
 
+/* The size of the display mode the output is open in (0 = none: a window or borderless),
+   which the render driver fits into the window: set by Video2.cpp's OpenRendererWindow
+   while that output is open, also for a full screen entered from Mode=window (the
+   full-screen key, a maximized window). */
+static int s_scaled_output_w;
+static int s_scaled_output_h;
+
+void CanvasSetScaledOutputSize(int width, int height)
+{
+    s_scaled_output_w = width;
+    s_scaled_output_h = height;
+}
+
 /* Where the canvas is shown in the game window's client area: normally the whole client
-   area. In full screen dgVoodoo (ScalingMode = stretched_ar) keeps the monitor's own mode
-   and fits the game's mode into it keeping the proportions, with black bars (1920x1080
-   on a 2560x1600 monitor: 2560x1440 at y = 80), so the picture is the centered rectangle
-   of the mode's aspect ratio. Without the bars the result is the whole client area. */
+   area. In full screen the render driver (srDD_D3D11, FullscreenPresent=borderless, its
+   default) keeps the monitor's own mode and fits the game's mode into the window keeping
+   the proportions, with black bars (1920x1080 on a 2560x1600 monitor: 2560x1440 at
+   y = 80), so the picture is the centered rectangle of the mode's aspect ratio: the same
+   arithmetic as the driver's fullscreenFitRect. There are bars only while the output is
+   open in a display mode (CanvasSetScaledOutputSize, set by OpenRendererWindow): the ini's
+   Mode=fullscreen alone does not mean them (after the full-screen key the game runs in a
+   framed window, its picture the whole client area). When the driver switches the monitor
+   instead (FullscreenPresent=modeswitch or exclusive in its ini), the window has the mode's
+   size and the rectangle is the whole client area again. Without the bars the result is the
+   whole client area. */
 static bool OutputRect(int* left, int* top, int* width, int* height)
 {
     RECT client;
@@ -784,10 +838,9 @@ static bool OutputRect(int* left, int* top, int* width, int* height)
     *top = 0;
     *width = client.right;
     *height = client.bottom;
-    if (DisplayModeSetting() == W8_DISPLAY_FULLSCREEN) {
-        int mode_w;
-        int mode_h;
-        DisplayResolutionSetting(&mode_w, &mode_h);
+    if (s_scaled_output_w > 0) {
+        const int mode_w = s_scaled_output_w;
+        const int mode_h = s_scaled_output_h;
         if (mode_w > 0 && mode_h > 0) {
             if (static_cast<long long>(client.right) * mode_h >
                 static_cast<long long>(client.bottom) * mode_w) {
@@ -800,6 +853,11 @@ static bool OutputRect(int* left, int* top, int* width, int* height)
         }
     }
     return true;
+}
+
+bool CanvasOutputRect(int* left, int* top, int* width, int* height)
+{
+    return OutputRect(left, top, width, height);
 }
 
 void CanvasScreenToCanvas(int screen_x, int screen_y, int* canvas_x, int* canvas_y)

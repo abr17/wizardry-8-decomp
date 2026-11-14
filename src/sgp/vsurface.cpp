@@ -1,4 +1,4 @@
-/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-06, 2026-10-07.
+/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-06, 2026-10-07, 2026-11-12.
    Distributed under the accompanying SFI Source Code license agreement. */
 #include "DirectDraw Calls.h"
 #include <stdio.h>
@@ -1629,6 +1629,62 @@ static void FrameBufferRectToDD(HVSURFACE hVSurface, RECT* rect)
     }
 }
 
+/* Mod (Wine 9.0): fill a rectangle of a 16-bit surface through Lock instead of
+   IDirectDrawSurface2::Blt(DDBLT_COLORFILL).
+
+   The game keeps its own alpha in bit 15 of its 5:5:5 surfaces (0x0000 is transparent on the 2D
+   layer), a bit DirectDraw does not know: the surfaces have no alpha mask. Windows' DirectDraw
+   writes the fill value as it is and leaves every other pixel alone. Wine 9.0's fills on the GPU
+   and reads the surface back with bit 15 set in every pixel of it, so one fill (the numeric hit
+   point boxes of the portraits) made the whole 2D layer opaque and the 3D view behind it black.
+   The same raw fill done here does not depend on DirectDraw's.
+
+   rect 0 is the whole surface. Returns false, with nothing written, when the surface is not a
+   16-bit one, cannot be locked, or the rectangle is empty or not inside it (DirectDraw refuses
+   such a rectangle); the caller then fills through DirectDraw as before. */
+static bool FillSurfaceRectDirect(LPDIRECTDRAWSURFACE2 surface, const RECT* rect, UINT16 colour)
+{
+    DDSURFACEDESC description;
+    bool done = false;
+
+    if (surface == NULL) {
+        return false;
+    }
+    memset(&description, 0, sizeof(description));
+    description.dwSize = sizeof(description);
+    if (IDirectDrawSurface2_Lock(surface, NULL, &description, DDLOCK_WAIT, NULL) != DD_OK) {
+        return false;
+    }
+    if (description.lpSurface != NULL && description.ddpfPixelFormat.dwRGBBitCount == 16) {
+        LONG left = 0;
+        LONG top = 0;
+        LONG right = static_cast<LONG>(description.dwWidth);
+        LONG bottom = static_cast<LONG>(description.dwHeight);
+        const LONG width = right;
+        const LONG height = bottom;
+        if (rect != NULL) {
+            left = rect->left;
+            top = rect->top;
+            right = rect->right;
+            bottom = rect->bottom;
+        }
+        if (left >= 0 && top >= 0 && left < right && top < bottom && right <= width &&
+            bottom <= height) {
+            for (LONG y = top; y < bottom; ++y) {
+                UINT16* row = reinterpret_cast<UINT16*>(static_cast<UINT8*>(description.lpSurface) +
+                                                        y * description.lPitch) +
+                              left;
+                for (LONG x = left; x < right; ++x) {
+                    *row++ = colour;
+                }
+            }
+            done = true;
+        }
+    }
+    IDirectDrawSurface2_Unlock(surface, NULL);
+    return done;
+}
+
 BOOLEAN FillSurface(HVSURFACE hDestVSurface, blt_vs_fx* pBltFx)
 {
     DDBLTFX BlitterFX;
@@ -1651,8 +1707,11 @@ BOOLEAN FillSurface(HVSURFACE hDestVSurface, blt_vs_fx* pBltFx)
         FrameBufferRectToDD(hDestVSurface, &window);
         fill_rect = &window;
     }
-    DDBltSurface((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData, fill_rect, NULL, NULL,
-                 DDBLT_COLORFILL, &BlitterFX);
+    if (!FillSurfaceRectDirect((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData, fill_rect,
+                               (UINT16)pBltFx->ColorFill)) {
+        DDBltSurface((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData, fill_rect, NULL, NULL,
+                     DDBLT_COLORFILL, &BlitterFX);
+    }
 
     if (hDestVSurface->fFlags & VSURFACE_VIDEO_MEM_USAGE &&
         !hDestVSurface->fFlags & VSURFACE_RESERVED_SURFACE) {
@@ -1680,11 +1739,17 @@ BOOLEAN FillSurfaceRect(HVSURFACE hDestVSurface, blt_vs_fx* pBltFx)
         fill.right = pBltFx->FillRect.iRight;
         fill.bottom = pBltFx->FillRect.iBottom;
         FrameBufferRectToDD(hDestVSurface, &fill);
-        DDBltSurface((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData, &fill, NULL, NULL,
-                     DDBLT_COLORFILL, &BlitterFX);
+        if (!FillSurfaceRectDirect((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData, &fill,
+                                   (UINT16)pBltFx->ColorFill)) {
+            DDBltSurface((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData, &fill, NULL, NULL,
+                         DDBLT_COLORFILL, &BlitterFX);
+        }
     } else {
-        DDBltSurface((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData,
-                     (LPRECT) & (pBltFx->FillRect), NULL, NULL, DDBLT_COLORFILL, &BlitterFX);
+        if (!FillSurfaceRectDirect((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData,
+                                   (LPRECT) & (pBltFx->FillRect), (UINT16)pBltFx->ColorFill)) {
+            DDBltSurface((LPDIRECTDRAWSURFACE2)hDestVSurface->pSurfaceData,
+                         (LPRECT) & (pBltFx->FillRect), NULL, NULL, DDBLT_COLORFILL, &BlitterFX);
+        }
     }
 
     if (hDestVSurface->fFlags & VSURFACE_VIDEO_MEM_USAGE &&

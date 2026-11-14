@@ -78,15 +78,19 @@ void ClearSurfaceRectWide(int left, int top, int right, int bottom);
 void ClearCanvasForFullscreenArt(void);
 
 /* Full-screen colored fade quad (BeginScreenFade, CreateSurpriseFade):
-   width and window origin for Position2DNodeUnsnapped(node, 0, 0). In layout A -
-   the whole canvas (W, origin 0), otherwise the original 640 centered. */
+   width and window origin for Position2DNodeUnsnapped(node, 0, 0). The quad is shown
+   on the main screen, where layout A is on whenever the canvas has side bars: then it
+   covers the whole canvas (W, origin 0), otherwise the original 640 centered. The size
+   must not follow the layout of the moment the quad is made: the fade after the Dark
+   Savant ending video is started on the video screen, where the layout is off, and
+   shown on the main screen. */
 inline int FullscreenQuadWidth(void)
 {
-    return CanvasWideLayoutActive() ? g_canvas_w : W8_GAME_W;
+    return g_canvas_ox > 0 ? g_canvas_w : W8_GAME_W;
 }
 inline int FullscreenQuadOrigin(void)
 {
-    return CanvasWideLayoutActive() ? 0 : CanvasDrawOrigin();
+    return g_canvas_ox > 0 ? 0 : CanvasDrawOrigin();
 }
 
 /* Cursor (game coordinates) inside the rectangle of an anchored element. */
