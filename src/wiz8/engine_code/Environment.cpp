@@ -26,6 +26,7 @@
 #include "wiz8/local_code/GameplayTime.h"
 #include "wiz8/layouts/game_status.h"
 #include "wiz8/engine_code/Monster.h"
+#include "wiz8/canvas.h" /* mod: DisplayViewDistanceFogStartRatio */
 
 #define ENVIRONMENT_CPP "C:\\Projects\\Wizardry 8\\Engine Code\\Environment.cpp"
 
@@ -379,12 +380,7 @@ void SetSkyEnabled(bool enabled)
         RefreshFogRanges();
 
         PublishLightDirection(&g_light_direction);
-        if (g_world == 0 || g_world->camera == 0) {
-            return;
-        }
-        g_world->camera->setEnvironmentRange(
-            static_cast<float>(WorldGetRenderFarClip(g_world)) * g_world->environment_range_start,
-            static_cast<float>(WorldGetRenderFarClip(g_world)) * g_world->environment_range_end);
+        RefreshEnvironmentRange(); /* mod */
         return;
     }
 
@@ -394,10 +390,7 @@ void SetSkyEnabled(bool enabled)
     EnvironmentColour direction;
     direction = 0.0;
     PublishLightDirection(&direction);
-    if (g_world == 0 || g_world->camera == 0) {
-        return;
-    }
-    g_world->camera->setEnvironmentRange(0.0f, static_cast<float>(WorldGetRenderFarClip(g_world)));
+    RefreshEnvironmentRange(); /* mod */
 }
 
 /* The far plane the world is drawn to. */
@@ -648,17 +641,40 @@ bool IsSkyEnabled(void)
 /* Refresh the two fog objects' ranges from the world's far clip. Runs after
    the camera's clip range moves, so the fog tracks the same plane.
    Mod: fog and depth cue (SetSkyEnabled) take the render far plane
-   (WorldGetRenderFarClip), not the gameplay distance - see 3d.h. */
+   (WorldGetRenderFarClip), not the gameplay distance - see 3d.h; the start keeps the
+   original's place at every k (canvas.h DisplayViewDistanceFogStartRatio: 1 / k above 1;
+   1 at k = 1, so there the product is unchanged). */
 // FUNCTION: WIZ8 0x004836A0
 void RefreshFogRanges(void)
 {
     if (g_environment_object0 != 0 && g_world != 0) {
         g_environment_object0->fog_end = WorldGetRenderFarClip(g_world) * g_world->environment_range_end;
-        g_environment_object0->fog_start =
-            WorldGetRenderFarClip(g_world) * g_world->environment_range_start;
-        g_environment_object1->fog_start =
-            WorldGetRenderFarClip(g_world) * g_world->environment_range_start;
+        g_environment_object0->fog_start = WorldGetRenderFarClip(g_world) *
+                                           g_world->environment_range_start *
+                                           DisplayViewDistanceFogStartRatio();
+        g_environment_object1->fog_start = WorldGetRenderFarClip(g_world) *
+                                           g_world->environment_range_start *
+                                           DisplayViewDistanceFogStartRatio();
         g_environment_object1->fog_end = WorldGetRenderFarClip(g_world) * g_world->environment_range_end;
+    }
+}
+
+/* Mod: the camera's depth-cue range from the render far plane, as the original's SetSkyEnabled
+   sets it once per level (with the fog objects: their start and end fractions; without them: 0 to
+   the far plane); again whenever the draw distance changes (3d.cpp WorldApplyRenderFarScaleChange).
+   The start keeps the original's place, as in RefreshFogRanges. */
+void RefreshEnvironmentRange(void)
+{
+    if (g_world == 0 || g_world->camera == 0) {
+        return;
+    }
+    const float far_plane = static_cast<float>(WorldGetRenderFarClip(g_world));
+    if (g_environment_object0 != 0) {
+        g_world->camera->setEnvironmentRange(far_plane * g_world->environment_range_start *
+                                                 DisplayViewDistanceFogStartRatio(),
+                                             far_plane * g_world->environment_range_end);
+    } else {
+        g_world->camera->setEnvironmentRange(0.0f, far_plane);
     }
 }
 

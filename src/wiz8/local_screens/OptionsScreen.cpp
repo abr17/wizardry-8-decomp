@@ -1359,6 +1359,41 @@ void W8OptionsAudioPanel::OnPrimary(W8TextControl* control)
 static W8OptionsSlider* g_view_distance_slider;
 static float g_view_distance_slider_value;
 
+/* Mod: the toggle under the draw distance slider (Video page 1) and the one under the frame rate
+   slider (Video page 3). */
+static const wchar_t* UnlimitedLabel(void)
+{
+    return LocalizedOr(L"Unlimited", L"Unbegrenzt", L"Illimit\x00e9", L"Без ограничения");
+}
+
+/* Mod: the "Unlimited" toggle under the draw distance slider, as the one under
+   the frame rate slider (Video page 3). W8OptionsGraphicsPanel is the original's class of a
+   fixed size, so the toggle reports to this small listener instead; it is made with new on
+   the first Populate (the hybrid runs no constructors of globals). */
+namespace {
+
+class W8ViewDistanceUnlimitedListener : public W8TextControl::Listener {
+public:
+    virtual void OnPrimary(W8TextControl* control) override;
+};
+
+W8ViewDistanceUnlimitedListener* g_view_distance_unlimited_listener;
+
+void W8ViewDistanceUnlimitedListener::OnPrimary(W8TextControl* control)
+{
+    const bool unlimited =
+        (static_cast<unsigned char>(control->m_stateFlags) & g_W8TextControlStateSecondary) != 0;
+    const float old_scale = DisplayViewDistanceScale();
+    DisplaySetViewDistanceUnlimited(unlimited);
+    WorldApplyRenderFarScaleChange(g_world, old_scale);
+    if (g_view_distance_slider != 0) {
+        g_view_distance_slider->SetEnabled(!unlimited);
+        g_view_distance_slider->Invalidate(false);
+    }
+}
+
+} // namespace
+
 // FUNCTION: WIZ8 0x005aa310
 void W8OptionsGraphicsPanel::Populate()
 {
@@ -1371,7 +1406,7 @@ void W8OptionsGraphicsPanel::Populate()
     slider->SetEnabled(GetRendererModeByte());
     m_content_top += 22;
     /* Mod (2026-10-16): draw distance, 1.0 - as in the original. */
-    g_view_distance_slider_value = DisplayViewDistanceScale();
+    g_view_distance_slider_value = DisplayViewDistanceSetting();
     g_view_distance_slider =
         AddSliderText(RussianOr(L"View distance", L"Дальность прорисовки"),
                       &g_view_distance_slider_value);
@@ -1379,7 +1414,18 @@ void W8OptionsGraphicsPanel::Populate()
     g_view_distance_slider->m_maximumPosition = W8_MAX_VIEW_DISTANCE;
     g_view_distance_slider->UpdatePixelPosition();
     g_view_distance_slider->m_listener = this;
-    m_content_top += 22;
+    /* Mod: "Unlimited" right under the slider, in the row that was left empty
+       before the checkboxes (the same 22 pixels: nothing below moves). */
+    const bool unlimited = DisplayViewDistanceUnlimited();
+    g_view_distance_slider->SetEnabled(!unlimited);
+    if (g_view_distance_unlimited_listener == 0) {
+        g_view_distance_unlimited_listener = new W8ViewDistanceUnlimitedListener();
+    }
+    W8TextControl* unlimited_button = AddChoiceButtonText(UnlimitedLabel());
+    unlimited_button->m_listener = g_view_distance_unlimited_listener;
+    if (unlimited) {
+        unlimited_button->EnableSecondaryState(false);
+    }
     AddCheckbox(0x816, &g_options_values.render_options[4]);
     AddCheckbox(0x819, &g_options_values.smooth_monster_animations);
     AddCheckbox(0x81a, &g_options_values.smooth_world_animations);
@@ -1408,16 +1454,7 @@ void W8OptionsGraphicsPanel::OnDragEnd(W8HorizontalRangeThumb* thumb)
         g_view_distance_slider_value = g_view_distance_slider->m_position;
         const float old_scale = DisplayViewDistanceScale();
         DisplaySetViewDistanceScale(g_view_distance_slider_value);
-        if (g_world != 0) {
-            WorldSetFarClip(g_world, g_world->view_distance);
-            /* terrain draw range (render_range) was set at level load with the
-               old multiplier - rescale it in the same proportion */
-            const float new_scale = DisplayViewDistanceScale();
-            const float range = WorldGetRenderRange(g_world);
-            if (old_scale > 0.0f && range > 0.0f) {
-                WorldSetRenderRange(g_world, range * new_scale / old_scale);
-            }
-        }
+        WorldApplyRenderFarScaleChange(g_world, old_scale);
     }
 }
 
@@ -1524,8 +1561,7 @@ void W8OptionsFrameRatePanel::Populate()
     }
 
     /* "Unlimited" right under the slider, as the Audio page's mute toggle (AddChoiceButton) */
-    m_unlimited_button =
-        AddChoiceButtonText(LocalizedOr(L"Unlimited", L"Unbegrenzt", L"Illimit\x00e9", L"Без ограничения"));
+    m_unlimited_button = AddChoiceButtonText(UnlimitedLabel());
     m_unlimited_button->m_listener = this;
     if (m_unlimited) {
         m_unlimited_button->EnableSecondaryState(false);

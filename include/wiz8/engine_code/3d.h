@@ -84,6 +84,12 @@ double WorldGetFarClip(W8World* world);
 double WorldGetRenderFarScale(W8World* world);
 double WorldGetRenderFarClip(W8World* world);
 void WorldSetFarClip(W8World* world, float distance);
+/* Mod: the multiplier in force changed from old_scale - far plane, fog, depth cue and the
+   terrain draw range of `world` follow it (settings, Unlimited). */
+void WorldApplyRenderFarScaleChange(W8World* world, float old_scale);
+/* Mod (Unlimited view distance, canvas.h): before each drawn frame of the world, the
+   multiplier from the camera's place in the level. */
+void WorldUpdateUnlimitedViewDistance(W8World* world);
 void WorldSetRenderRange(W8World* world, float value);
 stLight* CreateLight(srNode* parent, const char* name);
 stLight* CreateWorldLight(W8World* world, const char* name);

@@ -18,6 +18,7 @@
 #include "wiz8/engine_code/Prop.h"
 #include "wiz8/engine_code/Trigger.hpp"
 #include "wiz8/engine_code/World.h"
+#include "wiz8/engine_code/3d.h" /* mod: WorldUpdateUnlimitedViewDistance */
 #include "wiz8/engine_code/Octree.h"
 #include "wiz8/engine_code/game_timer.h"
 #include "wiz8/engine_code/stModelInstance.h"
@@ -1643,6 +1644,8 @@ void RenderFrame(void)
                     false);
     }
     if (g_world != 0 && g_world_render_enabled) {
+        /* Mod (Unlimited view distance, canvas.h): far plane and fog from the camera's place */
+        WorldUpdateUnlimitedViewDistance(g_world);
 #ifdef WIZ8_RUNTIME_TESTS
         RuntimeWorldRenderData world_observation = ObserveWorldRenderState();
         RuntimeObserveWorld(RUNTIME_WORLD_RENDER_BEGIN, world_observation);

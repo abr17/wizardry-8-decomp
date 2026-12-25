@@ -534,8 +534,32 @@ void DisplaySetMaxFps(int fps)
 
 /* 0 = not read yet. */
 static float s_view_distance;
+/* -1 = not read yet, 1 = the Unlimited toggle is on. */
+static int s_view_distance_unlimited = -1;
+/* k while the toggle is on, from the camera's place in the level (3d.cpp,
+   WorldUpdateUnlimitedViewDistance); 0 = not worked out yet. */
+static float s_unlimited_scale;
 
 float DisplayViewDistanceScale(void)
+{
+    if (DisplayViewDistanceUnlimited() && s_unlimited_scale > 0.0f) {
+        return s_unlimited_scale;
+    }
+    return DisplayViewDistanceSetting();
+}
+
+void DisplaySetUnlimitedViewDistanceScale(float scale)
+{
+    s_unlimited_scale = scale;
+}
+
+float DisplayViewDistanceFogStartRatio(void)
+{
+    const float scale = DisplayViewDistanceScale();
+    return scale > 1.0f ? 1.0f / scale : 1.0f;
+}
+
+float DisplayViewDistanceSetting(void)
 {
     if (s_view_distance <= 0.0f) {
         char ini[MAX_PATH];
@@ -570,6 +594,26 @@ void DisplaySetViewDistanceScale(float scale)
     _snprintf(value, sizeof(value), "%.2f", scale);
     value[sizeof(value) - 1] = '\0';
     WritePrivateProfileStringA("Display", "ViewDistance", value, ini);
+}
+
+bool DisplayViewDistanceUnlimited(void)
+{
+    if (s_view_distance_unlimited < 0) {
+        char ini[MAX_PATH];
+        PathNextToExe("wiz8wide.ini", ini, sizeof(ini));
+        s_view_distance_unlimited =
+            GetPrivateProfileIntA("Display", "ViewDistanceUnlimited", 0, ini) != 0 ? 1 : 0;
+    }
+    return s_view_distance_unlimited != 0;
+}
+
+void DisplaySetViewDistanceUnlimited(bool unlimited)
+{
+    s_view_distance_unlimited = unlimited ? 1 : 0;
+    s_unlimited_scale = 0.0f; /* the next drawn frame works it out again */
+    char ini[MAX_PATH];
+    PathNextToExe("wiz8wide.ini", ini, sizeof(ini));
+    WritePrivateProfileStringA("Display", "ViewDistanceUnlimited", unlimited ? "1" : "0", ini);
 }
 
 bool CanvasTakeScreenshotRequest(void)
@@ -729,8 +773,9 @@ void CanvasInitialize(void)
     text[sizeof(text) - 1] = '\0';
     CanvasLog(log, text);
     _snprintf(text, sizeof(text),
-              "[Display] ViewDistance=%.2f (render far clip = level far clip x k; gameplay "
-              "distances unchanged)",
+              "[Display] ViewDistance=%.2f ViewDistanceUnlimited=%d (render far clip = level far "
+              "clip x k, k = %.2f; gameplay distances unchanged)",
+              DisplayViewDistanceSetting(), DisplayViewDistanceUnlimited() ? 1 : 0,
               DisplayViewDistanceScale());
     text[sizeof(text) - 1] = '\0';
     CanvasLog(log, text);

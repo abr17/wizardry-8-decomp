@@ -156,17 +156,47 @@ bool CanvasTakeScreenshotRequest(void);
 
 /* Draw distance (wiz8wide.ini [Display] ViewDistance, multiplier k,
    1.0 = as in the original, capped at W8_MAX_VIEW_DISTANCE). The camera far
-   plane, fog and octree visibility are scaled by k; gameplay
-   distances (monster sight, group loading, AI, spells) stay
-   unchanged (3d.h WorldGetFarClip / WorldGetRenderFarClip). Monster groups
-   are loaded only closer than 1.5 x the gameplay distance, so k > 1.5 makes
-   monsters appear in a light haze. */
+   plane, the fog's end and octree visibility are scaled by k; the fog still starts
+   where the original's does (DisplayViewDistanceFogStartRatio), so what the original
+   hid in its fog (such as the edge of a level's water) fades into a longer haze
+   instead of showing in clear air. Gameplay distances (monster sight, group loading,
+   AI, spells) stay unchanged (3d.h WorldGetFarClip / WorldGetRenderFarClip). Monster
+   groups are loaded only closer than 1.5 x the gameplay distance, so k > 1.5 makes
+   monsters appear in a haze. (The cap is of the ini value; with the Unlimited toggle
+   below k follows the camera's place in the level.) */
 #define W8_DEFAULT_VIEW_DISTANCE "1.5"
 #define W8_MAX_VIEW_DISTANCE 2.0f
+/* k in force: while the Unlimited toggle is on, the value the last drawn frame worked
+   out (DisplaySetUnlimitedViewDistanceScale), else the slider's DisplayViewDistanceSetting.
+   Every user of the multiplier reads this one. */
 float DisplayViewDistanceScale(void);
-/* Slider in the graphics settings (2026-10-16): the new distance (1.0 ..
-   W8_MAX_VIEW_DISTANCE) goes straight into the current world's camera and into wiz8wide.ini. */
+/* The slider's value (ini ViewDistance, 1.0 .. W8_MAX_VIEW_DISTANCE), also while the
+   Unlimited toggle is on: it comes back when the toggle is turned off. */
+float DisplayViewDistanceSetting(void);
+/* Slider in the graphics settings: the new distance (1.0 ..
+   W8_MAX_VIEW_DISTANCE) goes into wiz8wide.ini; the caller applies it to the current
+   world's camera. */
 void DisplaySetViewDistanceScale(float scale);
+/* "Unlimited" under the slider (wiz8wide.ini [Display] ViewDistanceUnlimited, 0 = off,
+   the default): the haze reaches the level's far edge. Each drawn frame k is set so the
+   fog ends at the corner of the level's box farthest from the camera (3d.cpp
+   WorldUpdateUnlimitedViewDistance), at least the slider's value and at most
+   W8_UNLIMITED_VIEW_DISTANCE; the fog still starts where the original's does
+   (DisplayViewDistanceFogStartRatio), as at every k above 1, and the haze thickens up to
+   the far edge. The original hides the ends of a level's border scenery in its fog; here
+   the farthest ones stay in it and nearer ones show faintly.
+   Monster groups still load only closer than 1.5 x the gameplay distance. */
+#define W8_UNLIMITED_VIEW_DISTANCE 16.0f
+bool DisplayViewDistanceUnlimited(void);
+/* The toggle: into wiz8wide.ini; the caller applies it to the current world's camera.
+   It also forgets the worked-out k: the next drawn frame works it out again. */
+void DisplaySetViewDistanceUnlimited(bool unlimited);
+/* Only WorldUpdateUnlimitedViewDistance sets it (not saved). */
+void DisplaySetUnlimitedViewDistanceScale(float scale);
+/* The fog start's share of the usual start (far x the level's start fraction): 1 / k for
+   the k in force above 1, else 1, so the fog starts where the original's does (the level's
+   distance x its start fraction) at every k and only its end moves out. */
+float DisplayViewDistanceFogStartRatio(void);
 
 /* Whether Hor+ is on (3D view out to the canvas edges). Only meaningful when ox > 0. */
 bool CanvasHorPlusEnabled(void);

@@ -98,6 +98,9 @@ void SetCameraLightIntensity(float value);
    node, 3 re-enables it. */
 void SetCameraLightMode(int mode);
 void RefreshFogRanges(void);
+/* Mod: the camera's depth-cue range from the render far plane (SetSkyEnabled, and after a change
+   of the draw distance). */
+void RefreshEnvironmentRange(void);
 
 void SetViewDistance(float distance);
 unsigned char InitializeEnvironmentColours(void);

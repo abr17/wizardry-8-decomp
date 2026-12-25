@@ -25,6 +25,7 @@
 #include "surrender/srScene.h"
 #include "surrender/srVectorProcessor.h"
 
+#include <math.h>
 #include <new>
 #include <stdlib.h>
 #include <string.h>
@@ -960,6 +961,98 @@ double WorldGetRenderFarClip(W8World* world)
         world->camera->getClipRange(near_plane, far_plane);
     }
     return far_plane;
+}
+
+/* Mod: the draw distance multiplier in force changed from old_scale - straight into the
+   level's camera (far plane, fog, depth cue, octree visibility) and its terrain draw range
+   (render_range, set at level load with the old multiplier: rescaled in the same
+   proportion). Used by the settings (OptionsScreen.cpp) and by the Unlimited update below. */
+void WorldApplyRenderFarScaleChange(W8World* world, float old_scale)
+{
+    if (world == 0) {
+        return;
+    }
+    float distance = world->view_distance;
+    if (!(distance > 0.0f) && old_scale > 0.0f) {
+        /* a level without a fog section (ReadLevel: far clip 42500, view_distance never set):
+           its gameplay distance is the camera's far plane over the old multiplier */
+        distance = static_cast<float>(WorldGetRenderFarClip(world) / old_scale);
+    }
+    WorldSetFarClip(world, distance);
+    RefreshEnvironmentRange();
+    const float new_scale = DisplayViewDistanceScale();
+    const float range = WorldGetRenderRange(world);
+    if (old_scale > 0.0f && range > 0.0f) {
+        WorldSetRenderRange(world, range * new_scale / old_scale);
+    }
+}
+
+/* Mod (Unlimited view distance, canvas.h): k = the distance from the camera to the corner of
+   the level's box farthest from it (the octree's geometry bounds, m_clipped_minimum /
+   m_clipped_maximum) over the level's fog end (view distance x end fraction), so the fog ends at
+   that corner; at least the slider's value, at most W8_UNLIMITED_VIEW_DISTANCE. k is rounded up
+   to a sixteenth: walking moves the fog in steps of at most 1/16 of the level's distance and
+   standing still costs nothing (WorldGetFarClip stays exact: the camera keeps the far plane as a
+   double). A level without a fog section or without bounds gets the slider's value. */
+static float UnlimitedViewDistanceScale(const W8World* world)
+{
+    const float setting = DisplayViewDistanceSetting();
+    const float distance = world->view_distance;
+    if (!(distance > 0.0f)) {
+        return setting;
+    }
+    const W8OctSpatialState& bounds = world->octree->m_spatial;
+    const srVector3T<double> eye = world->camera->getLocation();
+    const float* lower = &bounds.m_clipped_minimum.x;
+    const float* upper = &bounds.m_clipped_maximum.x;
+    const double* point = &eye.x;
+    double reach_squared = 0.0;
+    for (int axis = 0; axis != 3; ++axis) {
+        if (!(upper[axis] > lower[axis])) {
+            return setting;
+        }
+        double to_lower = point[axis] - lower[axis];
+        double to_upper = upper[axis] - point[axis];
+        if (to_lower < 0.0) {
+            to_lower = -to_lower;
+        }
+        if (to_upper < 0.0) {
+            to_upper = -to_upper;
+        }
+        const double reach = to_lower > to_upper ? to_lower : to_upper;
+        reach_squared += reach * reach;
+    }
+    const float end_fraction =
+        world->environment_range_end > 0.0f ? world->environment_range_end : 1.0f;
+    /* rounded up to a sixteenth with an int (no CRT ceil in the hybrid; a NaN gives the cap) */
+    const double sixteenths = sqrt(reach_squared) / (distance * end_fraction) * 16.0;
+    if (!(sixteenths < W8_UNLIMITED_VIEW_DISTANCE * 16.0)) {
+        return W8_UNLIMITED_VIEW_DISTANCE;
+    }
+    int steps = static_cast<int>(sixteenths);
+    if (steps < sixteenths) {
+        ++steps;
+    }
+    const float scale = static_cast<float>(steps) / 16.0f;
+    return scale > setting ? scale : setting;
+}
+
+/* Mod (Unlimited view distance): called by RenderFrame before each drawn frame of the world. The
+   fog start stays where the original's is (Environment.cpp, DisplayViewDistanceFogStartRatio).
+   The automap's orthographic camera (flag bit 0, set only by AutomapScreen.cpp) is left alone. */
+void WorldUpdateUnlimitedViewDistance(W8World* world)
+{
+    if (world == 0 || world == g_secondary_world || world->camera == 0 || world->octree == 0 ||
+        (world->camera->flags.value & 1ul) != 0 || !DisplayViewDistanceUnlimited()) {
+        return;
+    }
+    const float scale = UnlimitedViewDistanceScale(world);
+    const float old_scale = DisplayViewDistanceScale();
+    if (scale == old_scale) {
+        return;
+    }
+    DisplaySetUnlimitedViewDistanceScale(scale);
+    WorldApplyRenderFarScaleChange(world, old_scale);
 }
 
 // FUNCTION: WIZ8 0x0046E5A0
