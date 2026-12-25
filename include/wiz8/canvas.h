@@ -51,9 +51,8 @@ void PathNextToExe(const char* name, char* out, size_t size);
 /* Borderless (wiz8wide.ini [Display] Borderless=1, default 1): a WS_POPUP
    window the size of the monitor, but the monitor resolution is NEVER changed -
    neither at startup nor for Bink videos (they go through the 2D canvas, in every display
-   mode since 1.0.1). /WINDOW
-   and the "full screen" toggle do nothing. Alt+Tab resets stuck
-   Shift/Ctrl/Alt. Borderless=0 - the original's behavior.
+   mode since 1.0.1). /WINDOW and the "full screen" toggle do nothing. Borderless=0 - the
+   original's behavior.
    Read on the first call (may come before CanvasInitialize: the /WINDOW
    command line parsing happens before video starts). */
 bool DisplayBorderlessEnabled(void);

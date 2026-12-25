@@ -1,5 +1,5 @@
-/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-04, 2026-10-06, 2026-10-07.
-   Distributed under the accompanying SFI Source Code license agreement. */
+/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-04, 2026-10-06, 2026-10-07,
+   2026-10-17, 2026-12-24. Distributed under the accompanying SFI Source Code license agreement. */
 #include "Types.h"
 #include <windows.h>
 #include <windowsx.h>
@@ -105,12 +105,11 @@ INT32 FAR PASCAL WindowProcedure(HWND hWindow, UINT16 Message, WPARAM wParam, LP
     // GLOBAL: WIZ8 0x00650db0
     static int fRestore = FALSE;
 
-    /* Borderless (wiz8wide.ini [Display]): after Alt+Tab the keyboard hook
-       never saw Alt (and maybe Shift/Ctrl) go up while the window was
-       inactive, so the game would treat it as still held. Reset the modifier
-       state when focus comes back. */
-    if (((Message == WM_ACTIVATEAPP && wParam) || Message == WM_SETFOCUS) &&
-        DisplayBorderlessEnabled()) {
+    /* Mod: after Alt+Tab the keyboard hook never saw Alt (and maybe
+       Shift/Ctrl) go up while the window was inactive, so the original treats
+       it as still held and ignores the other keys until Alt is pressed once
+       more. Reset the modifier state when focus comes back. */
+    if ((Message == WM_ACTIVATEAPP && wParam) || Message == WM_SETFOCUS) {
         gfShiftState = FALSE;
         gfCtrlState = FALSE;
         gfAltState = FALSE;
