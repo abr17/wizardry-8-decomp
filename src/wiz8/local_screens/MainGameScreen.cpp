@@ -5038,7 +5038,7 @@ static void InvalidateMainGameRectForLayout(unsigned int index, int left, int to
     }
     case PLACE_WIDE: {
         CanvasDrawScope scope(W8_ANCHOR_LEFT);
-        InvalidateRegion(left, top, right + 2 * g_canvas_ox, bottom, 1);
+        InvalidateRegion(left, top, right + 2 * CanvasLayoutOx(), bottom, 1);
         break;
     }
     case PLACE_WIDE_CENTER:
@@ -5111,13 +5111,23 @@ void SetViewportMode(int mode)
        plane follows linearly in SetViewport, i.e. Hor+ for exactly this rect. */
     MainGameViewportRect(mode, &widened);
     rect = &widened;
-    SetRegionBounds(0xe6, rect->left, rect->top, rect->right - 1, rect->bottom - 1);
+    SetRegionBounds(W8_REGION_WORLD_VIEW, rect->left, rect->top, rect->right - 1, rect->bottom - 1);
     W8MainGameInvalidateRect& viewport = g_main_game_invalidate_rects[15];
     viewport.left = rect->left;
     viewport.top = rect->top;
     viewport.right = rect->right;
     viewport.bottom = rect->bottom;
-    SetViewport(viewport.left, viewport.top, viewport.right, viewport.bottom);
+    if (CanvasLayoutLeft() > 0) {
+        /* Mod: the HUD is narrower than the canvas, the world runs on beside it over the full
+           height (canvas.h DisplayMaxHudAspect); the mouse region with it, less what the HUD
+           covers (RegionContainsPoint). */
+        const W8ScreenRect hud = {MainGameWideLeft(0), 0, MainGameWideRight(W8_GAME_W), W8_GAME_H};
+        SetRegionBounds(W8_REGION_WORLD_VIEW, -g_canvas_ox, 0, W8_GAME_W - 1 + g_canvas_ox,
+                        W8_GAME_H - 1);
+        SetViewportUnderHud(hud, *rect);
+    } else {
+        SetViewport(viewport.left, viewport.top, viewport.right, viewport.bottom);
+    }
     g_level_block->camera_mode = mode;
 }
 

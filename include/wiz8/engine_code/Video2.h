@@ -269,6 +269,14 @@ void SetTextureCacheSize(w8_ulong bytes);
 void SetSwapInterval(bool enabled);
 unsigned char GetRendererModeByte(void);
 void SetViewport(int left, int top, int right, int bottom);
+/* Mod: the 3D view over the whole canvas, under a HUD narrower than it (canvas.h
+   DisplayMaxHudAspect). hud: the HUD's outer rectangle; view: the opening between its parts,
+   the original's 3D view; game coordinates, right and bottom exclusive. In force until another
+   view is set or the main screen is left (EndViewUnderHud). */
+void SetViewportUnderHud(const W8ScreenRect& hud, const W8ScreenRect& view);
+void EndViewUnderHud(void);
+/* Whether the HUD lies over the 3D view at this point: the view gets no mouse there. */
+bool IsHudOverView(int x, int y);
 /* Scale a 640x480 design-space rect onto the GERD surface and remember it;
    no-ops when the stored bounds already match. */
 

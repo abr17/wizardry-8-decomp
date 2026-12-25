@@ -311,6 +311,11 @@ static srCamera* g_layout_plane_camera;
 static srCamera::Rect g_layout_wide_plane;
 static srCamera::Rect g_layout_retail_plane;
 
+/* HUD narrower than the canvas (SetViewportUnderHud). */
+static bool g_view_under_hud;
+static W8ScreenRect g_hud_rect;
+static W8ScreenRect g_hud_opening;
+
 /* Hor+ in effect for the current world camera: the world (and sky) passes are
    drawn over the full canvas width instead of the g_viewport rectangle. */
 static bool IsWorldViewWidened(void)
@@ -352,6 +357,41 @@ static void MapRectToOutput(int left, int top, int right, int bottom, w8_ulong w
     }
     out[1] = static_cast<w8_ulong>(top) * height / 480;
     out[3] = static_cast<w8_ulong>(bottom - top) * height / 480;
+}
+
+/* The world has been drawn over the whole canvas: black behind the HUD, as where the world is
+   not drawn. The HUD's own black is see-through (0 is the 2D layer's transparent color). */
+static void ClearBehindHud(const srVector3T<float>& clear_color)
+{
+    if (!g_view_under_hud) {
+        return;
+    }
+    const W8ScreenRect& hud = g_hud_rect;
+    W8ScreenRect view = g_hud_opening;
+    ++view.right;  /* the original's 3D view reaches one column and one row under the HUD: */
+    ++view.bottom; /* SetViewport takes the last ones, the main screen passes the next */
+    const W8ScreenRect parts[4] = {{hud.left, hud.top, hud.right, view.top},
+                                   {hud.left, view.bottom, hud.right, hud.bottom},
+                                   {hud.left, view.top, view.left, view.bottom},
+                                   {view.right, view.top, hud.right, view.bottom}};
+    const w8_ulong width = g_gerd->getWidth();
+    const w8_ulong height = g_gerd->getHeight();
+    g_gerd->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    for (int index = 0; index < 4; ++index) {
+        /* edges, not widths, are mapped: the parts meet without a gap */
+        const w8_ulong left =
+            static_cast<w8_ulong>(parts[index].left + g_canvas_ox) * width / g_canvas_w;
+        const w8_ulong right =
+            static_cast<w8_ulong>(parts[index].right + g_canvas_ox) * width / g_canvas_w;
+        const w8_ulong top = static_cast<w8_ulong>(parts[index].top) * height / 480;
+        const w8_ulong bottom = static_cast<w8_ulong>(parts[index].bottom) * height / 480;
+        if (right > left && bottom > top) {
+            g_gerd->setScissor(left, top, right - left, bottom - top);
+            g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
+        }
+    }
+    g_gerd->setScissor(0, 0, width, height);
+    g_gerd->setClearColor(clear_color.x, clear_color.y, clear_color.z, 1.0f);
 }
 
 /* Mod (videos on the canvas): set when a video ends (FinishVideoPresentation). The next
@@ -1651,7 +1691,10 @@ void RenderFrame(void)
         RuntimeObserveWorld(RUNTIME_WORLD_RENDER_BEGIN, world_observation);
 #endif
         g_gerd->setTextureReduction(g_resident_texture_policy);
-        if (!g_world_pick_enabled || g_cursor_hotspot_x + g_cursor_width < g_viewport.left ||
+        if (!g_world_pick_enabled ||
+            IsHudOverView(g_cursor_hotspot_x + g_cursor_width,
+                          g_cursor_hotspot_y + g_cursor_height) || /* mod: a narrower HUD */
+            g_cursor_hotspot_x + g_cursor_width < g_viewport.left ||
             g_cursor_hotspot_y + g_cursor_height < g_viewport.top ||
             g_viewport.right < g_cursor_hotspot_x + g_cursor_width ||
             g_viewport.bottom < g_cursor_hotspot_y + g_cursor_height) {
@@ -1688,6 +1731,7 @@ void RenderFrame(void)
         RuntimeObserveWorld(RUNTIME_WORLD_RENDER_END, ObserveWorldRenderState());
 #endif
     }
+    ClearBehindHud(clear_color); /* mod: a HUD narrower than the canvas */
 
     g_gerd->setTextureReduction(0);
 #ifdef WIZ8_RUNTIME_TESTS
@@ -2792,6 +2836,95 @@ static void UpdateCleanCopy(const unsigned char* work, unsigned int pitch, int l
     }
 }
 
+/* Mod (HUD narrower than the canvas): the HUD's shadow on the frame right of it, W8_HUD_SHADOW_W
+   columns wide, like a window's shadow on the marble: the light comes from the left. The world
+   gets none. A pixel keeps 15 % of its light at the HUD and all of it at the shadow's end, by the
+   square of the distance to that end; the alpha bit stays. */
+enum { W8_HUD_SHADOW_W = 24 };
+
+static unsigned short ShadeHudFrame(unsigned short pixel, int column)
+{
+    if (column >= W8_HUD_SHADOW_W) {
+        return pixel;
+    }
+    const int rest = 2 * (W8_HUD_SHADOW_W - column) - 1; /* from the column's middle, in halves */
+    const int light = 256 - 218 * rest * rest / (4 * W8_HUD_SHADOW_W * W8_HUD_SHADOW_W);
+    const int red = (((pixel >> 10) & 0x1f) * light + 128) >> 8;
+    const int green = (((pixel >> 5) & 0x1f) * light + 128) >> 8;
+    const int blue = ((pixel & 0x1f) * light + 128) >> 8;
+    return static_cast<unsigned short>((pixel & 0x8000) | (red << 10) | (green << 5) | blue);
+}
+
+/* Mod (HUD narrower than the canvas): the frame round the world beside the HUD (wide_art.h
+   FindWideHudFrame), wherever the game has drawn nothing. It lies in the display buffer only: the
+   game takes away what it draws beside the HUD (names at the pointer) by making the work canvas
+   see-through again, and the frame has to come back there. */
+static void DrawHudFrame(int left, int top, int right, int bottom)
+{
+    if (!g_view_under_hud) {
+        return;
+    }
+    const int hud_left = g_hud_rect.left + g_canvas_ox;
+    const int hud_right = g_hud_rect.right + g_canvas_ox;
+    if (left >= hud_left && right <= hud_right) {
+        return;
+    }
+    const unsigned short* frame = FindWideHudFrame();
+    if (frame == 0) {
+        return;
+    }
+    /* The picture is as wide as the widest canvas: its left part lies at the canvas's left edge,
+       its right part at the right one. */
+    const int sides[2][3] = {{0, hud_left, 0},
+                             {hud_right, g_canvas_w, W8_CANVAS_MAX_W - g_canvas_w}};
+    for (int side = 0; side < 2; ++side) {
+        const int first = left > sides[side][0] ? left : sides[side][0];
+        const int end = right < sides[side][1] ? right : sides[side][1];
+        for (int y = top; y < bottom; ++y) {
+            unsigned short* row = s_display_pixels + static_cast<size_t>(y) * g_canvas_w;
+            const unsigned short* art =
+                frame + static_cast<size_t>(y) * W8_CANVAS_MAX_W + sides[side][2];
+            for (int x = first; x < end; ++x) {
+                if ((row[x] & 0x8000) == 0 && art[x] != 0) {
+                    row[x] = side == 1 ? ShadeHudFrame(art[x], x - hud_right) : art[x];
+                }
+            }
+        }
+    }
+}
+
+/* Mod (HUD narrower than the canvas): the bilinear filter mixes the HUD's outermost columns
+   with the transparent texels beside them, whose color is black: a dark line along the HUD.
+   Give these texels the HUD's color and leave them transparent (alpha bleeding; the layer is
+   alpha-tested, not blended, so premultiplied alpha would not help). Only the HUD's two outer
+   edges get it: with a HUD as wide as the canvas the picture stays as it was. An upload that
+   reaches such a pair of columns, one in the HUD and one outside, is widened to both. */
+static void BleedHudEdges(int* left, int top, int* right, int bottom)
+{
+    if (!g_view_under_hud) {
+        return;
+    }
+    const int hud_left = g_hud_rect.left + g_canvas_ox;
+    const int hud_right = g_hud_rect.right + g_canvas_ox;
+    const int pairs[2][2] = {{hud_left, hud_left - 1}, {hud_right - 1, hud_right}};
+    for (int index = 0; index < 2; ++index) {
+        const int inside = pairs[index][0];
+        const int outside = pairs[index][1];
+        const int first = inside < outside ? inside : outside;
+        if (first < 0 || first + 1 >= g_canvas_w || first + 1 < *left || first >= *right) {
+            continue;
+        }
+        for (int y = top; y < bottom; ++y) {
+            unsigned short* row = s_display_pixels + static_cast<size_t>(y) * g_canvas_w;
+            if ((row[outside] & 0x8000) == 0) {
+                row[outside] = static_cast<unsigned short>(row[inside] & 0x7fff);
+            }
+        }
+        *left = first < *left ? first : *left;
+        *right = first + 2 > *right ? first + 2 : *right;
+    }
+}
+
 static void UploadDisplayRect(int left, int top, int right, int bottom)
 {
     left = left < 0 ? 0 : left;
@@ -2801,6 +2934,14 @@ static void UploadDisplayRect(int left, int top, int right, int bottom)
     if (left >= right || top >= bottom || g_surface_node == 0) {
         return;
     }
+    DrawHudFrame(left, top, right, bottom);
+    BleedHudEdges(&left, top, &right, bottom);
+    /* In whole cells, as the original uploads: a rectangle one column wider (BleedHudEdges), that
+       is with an odd number of columns, left its last column empty in the texture. The columns
+       added here are right in the display buffer. */
+    left &= ~7;
+    right = (right + 7) & ~7;
+    right = right > g_canvas_w ? g_canvas_w : right;
     g_surface_node->updateRectangle(g_gerd, s_display_pixels, g_canvas_w * 2, left, top, right,
                                     bottom);
 }
@@ -3061,6 +3202,7 @@ void SetAutomapScaledViewport(int left, int top, int right, int bottom)
                     mapped);
     g_gerd->setViewPort(mapped[0], mapped[1], mapped[2], mapped[3]);
     g_hor_plus_widened = false;
+    EndViewUnderHud();
     g_viewport.left = left;
     g_viewport.top = top;
     g_viewport.right = right;
@@ -3100,6 +3242,7 @@ void SetViewport(int left, int top, int right, int bottom)
     fractional_right = g_viewport.right * g_viewport_x_scale;
     fractional_bottom = g_viewport.bottom * g_viewport_y_scale;
     g_hor_plus_widened = false; /* wide canvas: set again below if Hor+ applies */
+    EndViewUnderHud();          /* SetViewportUnderHud calls this function first */
 
     if (g_world != 0 && g_world->camera != 0) {
         g_world->camera->setViewPlane(
@@ -3153,6 +3296,50 @@ void SetViewport(int left, int top, int right, int bottom)
             SetCameraSwayMode(g_world->camera, 1);
         }
     }
+}
+
+void SetViewportUnderHud(const W8ScreenRect& hud, const W8ScreenRect& view)
+{
+    /* SetViewport takes the last column and row, the camera plane follows linearly: the picture
+       in the opening is the one the original shows there, and more of it lies around. */
+    SetViewport(-g_canvas_ox, 0, W8_GAME_W - 1 + g_canvas_ox, W8_GAME_H - 1);
+    g_hud_rect = hud;
+    g_hud_opening = view;
+    g_view_under_hud = true;
+    FindWideHudFrame(); /* reads its file here, not while DrawHudFrame has the canvas locked */
+    InvalidateCanvasSideBars(0);
+    InvalidateCanvasRegion(hud.left + g_canvas_ox - 1, 0, hud.left + g_canvas_ox + 1, W8_GAME_H, 0);
+    InvalidateCanvasRegion(hud.right + g_canvas_ox - 1, 0, hud.right + g_canvas_ox + 1, W8_GAME_H,
+                           0); /* BleedHudEdges */
+    if (g_layout_plane_valid) {
+        /* Save thumbnails: the plane of the original's rectangle, as SetViewport itself makes it
+           for a HUD as wide as the canvas (with that call's extra column and row). */
+        const srCamera::Rect whole = g_layout_wide_plane;
+        const double per_x = (whole.right - whole.left) / g_canvas_w;
+        const double per_y = (whole.bottom - whole.top) / W8_GAME_H;
+        const int shift = CanvasLayoutOx() + g_canvas_ox;
+        g_layout_retail_plane.left = whole.left + (view.left + shift) * per_x;
+        g_layout_retail_plane.right =
+            whole.left + (view.right + 1 - CanvasLayoutOx() + g_canvas_ox) * per_x;
+        g_layout_retail_plane.top = whole.top + view.top * per_y;
+        g_layout_retail_plane.bottom = whole.top + (view.bottom + 1) * per_y;
+    }
+}
+
+void EndViewUnderHud(void)
+{
+    if (g_view_under_hud) {
+        g_view_under_hud = false;
+        InvalidateCanvasSideBars(0); /* DrawHudFrame's pixels go: they are in the 2D layer only */
+    }
+}
+
+bool IsHudOverView(int x, int y)
+{
+    return g_view_under_hud && x >= g_hud_rect.left && x < g_hud_rect.right &&
+           y >= g_hud_rect.top && y < g_hud_rect.bottom &&
+           !(x >= g_hud_opening.left && x < g_hud_opening.right && y >= g_hud_opening.top &&
+             y < g_hud_opening.bottom);
 }
 
 // GLOBAL: WIZ8 0x00603c70
@@ -3843,6 +4030,8 @@ void __fastcall PackColourBytes(unsigned char* colour, double alpha, double red,
     colour[0] = static_cast<unsigned char>(srFloatToInt(blue * g_color_byte_scale));
 }
 
+static const double OVERLAY_NODE_LIFT = 0.0001; /* the nodes stand before the view plane */
+
 /* Places one tooltip node at a screen position in normalized coordinates.
    With positional set, the position is snapped to the renderer's pixel grid;
    the node keeps the screen x/y in its right/bottom extent fields. */
@@ -3872,6 +4061,11 @@ void PositionToolTipNode(srNode* node, int x, int y, bool positional)
         fraction = modf(height * position_y, &whole);
         position_y -= fraction / height;
     }
+    /* Mod (interface narrower than the canvas): the overlay camera is one unit away from its view
+       plane, so a node is drawn OVERLAY_NODE_LIFT too far to the right for every unit from the
+       canvas's left edge. Without the share of the interface's own left edge it looks as on a
+       canvas of the interface's width; with it the radar's frame lost a column of pixels. */
+    position_x -= CanvasLayoutLeft() * inverse_width * OVERLAY_NODE_LIFT;
 
     int width = instance->GetScaledWidth();
     double half_width = width * inverse_width * g_double_half;
@@ -3880,7 +4074,7 @@ void PositionToolTipNode(srNode* node, int x, int y, bool positional)
 
     srVector3T<double> location;
     location.x = half_width + position_x;
-    location.z = -0.0001;
+    location.z = -OVERLAY_NODE_LIFT;
     if ((instance->overlay_scene_flag & 1U) == 0) {
         location.y = g_double_one - (half_height + position_y);
         g_paired_render_mode = 2;
@@ -4711,6 +4905,7 @@ void SetWorldScaledViewport(int left, int top, int right, int bottom)
     }
 store:
     g_hor_plus_widened = false; /* wide canvas: g_viewport no longer SetViewport's */
+    EndViewUnderHud();
     g_viewport.left = left;
     g_viewport.top = top;
     g_viewport.right = right;

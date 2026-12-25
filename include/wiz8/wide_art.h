@@ -99,6 +99,13 @@ bool DrawWideArtPiece(const char* path, int art_width, int src_left, int src_top
    W x 480 image goes to the canvas point (dst_left, top). false - no file. */
 bool DrawWideHudGap(int src_left, int top, int width, int height, int dst_left);
 
+/* The frame round the world beside a HUD narrower than the canvas (canvas.h DisplayMaxHudAspect):
+   Data\Wide\HudFrame_1704.sti (wiz8-widescreen scripts/art/hud_frame.py), W8_CANVAS_MAX_W x 480 in
+   the SGP surface format, alpha bit clear = see-through. One file for every canvas: its left part
+   lies at the canvas's left edge, its right part at the right one (Video2.cpp DrawHudFrame).
+   0 - no file. */
+const unsigned short* FindWideHudFrame(void);
+
 /* A stretched catalog image without seams (2026-10-16, the owner saw the seams
    of repeated slices at turned-up brightness). Prepared art
    Data\Wide\Stretch\S<object hex>_<frame>_<image>_<W>.sti (wiz8-widescreen scripts/art/stretch_quilt.py):

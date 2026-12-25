@@ -30,6 +30,7 @@
 #include "wiz8/utility.h"
 #include "wiz8/sr_api.h"
 #include "wiz8/canvas.h"
+#include "wiz8/engine_code/Video2.h"
 #include "input.h"
 #include "timer.h"
 
@@ -1027,6 +1028,11 @@ bool RegionContainsPoint(unsigned int region_index, unsigned short x, unsigned s
                      "C:\\Projects\\Wizardry 8\\Local Code\\RegionManager.cpp", 0x2a4, 0);
     }
     region = &g_regions[region_index];
+    /* Mod: with a HUD narrower than the canvas the 3D view reaches under it (Video2.h). */
+    if (region_index == W8_REGION_WORLD_VIEW &&
+        IsHudOverView(static_cast<short>(x), static_cast<short>(y))) {
+        return false;
+    }
     /* Wide canvas layout A: the cursor x may lie outside 0..639 (the whole
        canvas, -ox .. 639+ox, carried as a 16-bit two's complement value), and
        an edge-anchored region compares in its own 640 space: cursor minus the

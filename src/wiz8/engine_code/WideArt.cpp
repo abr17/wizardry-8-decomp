@@ -34,7 +34,8 @@ enum WideArtKind {
     ART_WINGS,   /* the wings' marble: the canvas's own file. The 21:9 and 32:9 ones have a stone
                     relief in the middle of each wing, and a cut could go through it: other
                     canvases wider than 16:9 use the widest file, which is plain marble */
-    ART_PIECES   /* pieces at fixed places: only the canvas's own file */
+    ART_PIECES,  /* pieces at fixed places: only the canvas's own file */
+    ART_FRAME    /* the HUD's frame over the 3D view (FindWideHudFrame): one file for all */
 };
 
 enum {
@@ -69,6 +70,8 @@ const char WINDOW_WINGS_PATH[] = "Data\\Wide\\WideFrame856.sti";
 /* Carved stone between the edge parts of the main screen's HUD and its middle, which stops at
    16:9 (DrawWideHudGap). Every piece lies at its own place on the canvas. */
 const char HUD_GAPS_PATH[] = "Data\\Wide\\HudGaps.sti";
+/* The frame round the world beside a HUD narrower than the canvas (FindWideHudFrame). */
+const char HUD_FRAME_PATH[] = "Data\\Wide\\HudFrame.sti";
 bool s_wings_on;                 /* the wings are currently in the side bars */
 int s_wings_bar;                 /* how wide each painted bar is */
 unsigned int s_wings_clear_count; /* CanvasSideBarsClearCount() at the time of drawing */
@@ -155,7 +158,8 @@ int WideArtFileWidth(WideArtKind kind, int width, int step)
         return width;
     }
     const int count = static_cast<int>(sizeof(kArtWidths) / sizeof(kArtWidths[0]));
-    for (int index = 0; kind != ART_PIECES && index < count; ++index) {
+    const bool one_file = kind == ART_PIECES || kind == ART_FRAME;
+    for (int index = 0; !one_file && index < count; ++index) {
         const bool fits = kind != ART_WINGS || width <= W8_WINDOW_MAX_W ||
                           kArtWidths[index] == kWidestArt;
         if (kArtWidths[index] > width && fits && step-- == 0) {
@@ -163,6 +167,32 @@ int WideArtFileWidth(WideArtKind kind, int width, int step)
         }
     }
     return 0;
+}
+
+/* The see-through pixels beside opaque ones get their color, the alpha bit stays clear (alpha
+   bleeding): the bilinear filter mixes the two at a picture's edge, and with see-through black
+   the outermost pixels of the picture would be darker (Video2.cpp BleedHudEdges). */
+void BleedEdges(unsigned short* pixels, int width)
+{
+    /* the straight neighbors first: at a corner their color is the nearer one */
+    static const int kAround[8][2] = {{0, -1},  {0, 1},  {-1, 0}, {1, 0},
+                                      {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (int y = 0; y < W8_GAME_H; ++y) {
+        for (int x = 0; x < width; ++x) {
+            unsigned short* pixel = pixels + static_cast<size_t>(y) * width + x;
+            for (int index = 0; *pixel == 0 && index < 8; ++index) {
+                const int near_x = x + kAround[index][0];
+                const int near_y = y + kAround[index][1];
+                if (near_x < 0 || near_x >= width || near_y < 0 || near_y >= W8_GAME_H) {
+                    continue;
+                }
+                const unsigned short color = pixels[static_cast<size_t>(near_y) * width + near_x];
+                if ((color & 0x8000) != 0) {
+                    *pixel = static_cast<unsigned short>(color & 0x7fff);
+                }
+            }
+        }
+    }
 }
 
 /* Find and read the pair `width` columns wide. */
@@ -177,6 +207,9 @@ unsigned short* LoadWideArt(const char* path, int width, WideArtKind kind)
         }
         unsigned short* pixels = LoadWideArtFile(name, file_w, width);
         if (pixels != 0) {
+            if (kind == ART_FRAME) {
+                BleedEdges(pixels, width);
+            }
             return pixels;
         }
     }
@@ -572,8 +605,14 @@ bool DrawWideArtPiece(const char* path, int art_width, int src_left, int src_top
 bool DrawWideHudGap(int src_left, int top, int width, int height, int dst_left)
 {
     /* Like the wings: the file of this very width, else the middle of the plain widest one. */
-    return BlitArtPiece(FindWideArt(HUD_GAPS_PATH, g_canvas_w, ART_WINGS), g_canvas_w, src_left,
-                        top, width, height, dst_left, top);
+    const int layout_w = W8_GAME_W + 2 * CanvasLayoutOx();
+    return BlitArtPiece(FindWideArt(HUD_GAPS_PATH, layout_w, ART_WINGS), layout_w, src_left, top,
+                        width, height, dst_left, top);
+}
+
+const unsigned short* FindWideHudFrame(void)
+{
+    return FindWideArt(HUD_FRAME_PATH, W8_CANVAS_MAX_W, ART_FRAME);
 }
 
 bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, int width,

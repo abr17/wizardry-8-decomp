@@ -200,6 +200,18 @@ void DisplaySetUnlimitedViewDistanceScale(float scale);
    distance x its start fraction) at every k and only its end moves out. */
 float DisplayViewDistanceFogStartRatio(void);
 
+/* Widest shape of the main game screen's HUD (wiz8wide.ini [Display] MaxHudAspect = auto |
+   4:3 | 16:9 | 21:9, default auto = as wide as the screen; Options - Video, page 3). On a wider
+   canvas the whole HUD, portraits and radar included, takes a centered layout of that width
+   (CanvasSetWideLayout) with shorter ways for the mouse, and the 3D view runs on beside it over
+   the full height of the screen (Video2.h SetViewportUnderHud). Read when the main screen
+   opens. */
+enum W8HudAspect { W8_HUD_AUTO, W8_HUD_4_3, W8_HUD_16_9, W8_HUD_21_9 };
+int DisplayMaxHudAspect(void);
+void DisplaySetMaxHudAspect(int aspect);
+/* The canvas width of that shape (W8_CANVAS_MAX_W with auto). */
+int DisplayMaxHudWidth(void);
+
 /* Whether Hor+ is on (3D view out to the canvas edges). Only meaningful when ox > 0. */
 bool CanvasHorPlusEnabled(void);
 
@@ -297,9 +309,10 @@ enum W8LayoutAnchor {
 void CanvasSetWideLayout(bool active, int max_width = W8_CANVAS_MAX_W);
 bool CanvasWideLayoutActive(void);
 
-/* The layout's own width: the main screen takes the whole canvas, interface windows
-   (options, saves, journal, map) pass W8_WINDOW_MAX_W and stay centered at that width
-   on a wider canvas, with stone wings beside them (wide_art.h). LayoutOx: how far the
+/* The layout's own width: the main screen takes the whole canvas or, with a narrower HUD
+   chosen (DisplayMaxHudWidth), its middle; interface windows (options, saves, journal, map)
+   pass W8_WINDOW_MAX_W and stay centered at that width on a wider canvas, with stone wings
+   beside them (wide_art.h). LayoutOx: how far the
    layout reaches beyond the 640 window on each side (0 while it is off); LayoutLeft: the
    canvas x of its left edge (0 when it takes the whole canvas). */
 int CanvasLayoutOx(void);

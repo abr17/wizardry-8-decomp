@@ -641,6 +641,46 @@ void DisplaySetViewDistanceUnlimited(bool unlimited)
     WritePrivateProfileStringA("Display", "ViewDistanceUnlimited", unlimited ? "1" : "0", ini);
 }
 
+struct W8HudAspectName {
+    const char* name; /* in the ini */
+    int width;        /* of a canvas of that shape */
+};
+static const W8HudAspectName kHudAspects[] = {
+    {"auto", W8_CANVAS_MAX_W}, {"4:3", W8_GAME_W}, {"16:9", W8_WINDOW_MAX_W}, {"21:9", 1144}};
+enum { W8_HUD_ASPECTS = sizeof(kHudAspects) / sizeof(kHudAspects[0]) };
+
+static int s_max_hud_aspect = -1; /* not read yet */
+
+int DisplayMaxHudAspect(void)
+{
+    if (s_max_hud_aspect < 0) {
+        char ini[MAX_PATH];
+        char value[32];
+        PathNextToExe("wiz8wide.ini", ini, sizeof(ini));
+        GetPrivateProfileStringA("Display", "MaxHudAspect", "auto", value, sizeof(value), ini);
+        s_max_hud_aspect = W8_HUD_AUTO;
+        for (int aspect = 0; aspect < W8_HUD_ASPECTS; ++aspect) {
+            if (SameTextAscii(value, kHudAspects[aspect].name)) {
+                s_max_hud_aspect = aspect;
+            }
+        }
+    }
+    return s_max_hud_aspect;
+}
+
+void DisplaySetMaxHudAspect(int aspect)
+{
+    s_max_hud_aspect = aspect >= 0 && aspect < W8_HUD_ASPECTS ? aspect : W8_HUD_AUTO;
+    char ini[MAX_PATH];
+    PathNextToExe("wiz8wide.ini", ini, sizeof(ini));
+    WritePrivateProfileStringA("Display", "MaxHudAspect", kHudAspects[s_max_hud_aspect].name, ini);
+}
+
+int DisplayMaxHudWidth(void)
+{
+    return kHudAspects[DisplayMaxHudAspect()].width;
+}
+
 bool CanvasTakeScreenshotRequest(void)
 {
     static DWORD last_poll;
@@ -802,6 +842,10 @@ void CanvasInitialize(void)
               "clip x k, k = %.2f; gameplay distances unchanged)",
               DisplayViewDistanceSetting(), DisplayViewDistanceUnlimited() ? 1 : 0,
               DisplayViewDistanceScale());
+    text[sizeof(text) - 1] = '\0';
+    CanvasLog(log, text);
+    _snprintf(text, sizeof(text), "[Display] MaxHudAspect=%s (HUD at most %d wide)",
+              kHudAspects[DisplayMaxHudAspect()].name, DisplayMaxHudWidth());
     text[sizeof(text) - 1] = '\0';
     CanvasLog(log, text);
     if (log != 0) {

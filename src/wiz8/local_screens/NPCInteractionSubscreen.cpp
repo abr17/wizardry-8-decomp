@@ -1347,7 +1347,8 @@ bool IsPortraitObscuredByNpcDialogue(unsigned int party_slot)
            overlap only while the middle has not separated from the column. */
         if (CanvasWideLayoutActive() &&
             g_npc_interaction_state->dialogue_panels[2]->m_layoutAnchor == W8_ANCHOR_CENTER &&
-            g_npc_interaction_state->dialogue_panels[2]->m_bounds.right <= 0x200 + g_canvas_ox) {
+            g_npc_interaction_state->dialogue_panels[2]->m_bounds.right <=
+                0x200 + CanvasLayoutOx()) {
             return false;
         }
         if (CanvasLayoutOx() - CanvasHudOx() >= 0x269 - 0x200) {

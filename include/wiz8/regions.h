@@ -36,6 +36,9 @@ enum W8RegionFlags {
     W8_REGION_HELP_SHOWN = 0x200
 };
 
+/* The main game screen's 3D view (SetViewportMode), last of its regions. */
+enum { W8_REGION_WORLD_VIEW = 0xe6 };
+
 struct W8Region;
 typedef unsigned char (*W8RegionCallback)(const InputAtom* event, struct W8Region* region);
 

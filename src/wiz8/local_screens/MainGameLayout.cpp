@@ -92,7 +92,7 @@ static void ApplyMainGameRegionAnchors(void)
 
 void MainGameLayoutEnter(void)
 {
-    CanvasSetWideLayout(true);
+    CanvasSetWideLayout(true, DisplayMaxHudWidth());
     ApplyMainGameRegionAnchors();
     if (CanvasWideLayoutActive() && !s_text_mute_widened) {
         /* The log background is stretched, and so is its "muting" region (center, edges +-ox;
@@ -113,6 +113,7 @@ void MainGameLayoutLeave(void)
         g_regions[REGION_TEXT_MUTE].x2 = s_text_mute_x2;
         s_text_mute_widened = false;
     }
+    EndViewUnderHud();
     CanvasSetWideLayout(false);
 }
 
@@ -184,7 +185,7 @@ static void LogStretchWithoutStrip(int object, int frame, int image, int width, 
 void DrawCatalogImageWide(int object, int frame, int image, int left, int top, int width,
                           int cut_left, int cut_right, bool invalidate)
 {
-    if (!CanvasWideLayoutActive()) {
+    if (CanvasHudOx() <= 0) { /* no layout, or a HUD of the original's width */
         if (invalidate) {
             DrawCatalogImageAndInvalidate(FRAME_BUFFER, object, frame, image, left, top,
                                           VO_BLT_SRCTRANSPARENCY, 0);
@@ -276,8 +277,11 @@ void DrawHudGaps(int band)
         return;
     }
     const W8HudGapPlace& place = kHudGaps[band];
-    const int left[2] = {place.from_left, g_canvas_w - place.from_right - gap};
-    const int art[2] = {place.art_left, g_canvas_w - place.art_right - gap};
+    const int layout_left = CanvasLayoutLeft();
+    const int layout_w = W8_GAME_W + 2 * CanvasLayoutOx();
+    const int left[2] = {layout_left + place.from_left,
+                         layout_left + layout_w - place.from_right - gap};
+    const int art[2] = {place.art_left, layout_w - place.art_right - gap};
     CanvasOriginScope scope(0); /* window origin 0: x is a canvas x */
     for (int side = 0; side < 2; ++side) {
         if (!DrawWideHudGap(art[side], place.top, gap, place.height, left[side])) {
@@ -297,10 +301,11 @@ void DrawMainGameRoof(void)
     if (CanvasLayoutOx() <= CanvasHudOx()) {
         return;
     }
-    /* Wider: that is the middle, its ends go to the canvas edges with stone between. */
+    /* Wider: that is the middle, its ends go to the layout's edges with stone between. */
+    const int layout_left = CanvasLayoutLeft();
     DrawHudGaps(W8_HUD_GAP_ROOF);
-    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, 0, 0, 0xb1);
-    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, 2 * g_canvas_ox, 0x1cf, 0x280);
+    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, layout_left, 0, 0xb1);
+    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, layout_left + 2 * CanvasLayoutOx(), 0x1cf, 0x280);
 }
 
 void DrawCombatProgressWide(int percent)
@@ -362,10 +367,10 @@ void ClearSurfaceRectWide(int left, int top, int right, int bottom)
         ClearSurfaceRect(left, top, right, bottom);
         return;
     }
-    /* Window origin 0: x is a canvas x; the right edge moves out by 2*ox. */
-    CanvasOriginScope scope(0);
-    ClearSurfaceRect(left, top, right + 2 * g_canvas_ox, bottom);
-    InvalidateRegion(left, top, right + 2 * g_canvas_ox, bottom, 0);
+    /* x counts from the layout's left edge; the right edge moves out by twice its reach. */
+    CanvasOriginScope scope(CanvasLayoutLeft());
+    ClearSurfaceRect(left, top, right + 2 * CanvasLayoutOx(), bottom);
+    InvalidateRegion(left, top, right + 2 * CanvasLayoutOx(), bottom, 0);
 }
 
 void ClearCanvasForFullscreenArt(void)
@@ -563,7 +568,7 @@ static bool SubscreenArtGeometry(int object, int frame, int image, int* offset_x
 
 bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int left, int top)
 {
-    if (wide_mode == W8_PANEL_WIDE_NONE || !CanvasWideLayoutActive()) {
+    if (wide_mode == W8_PANEL_WIDE_NONE || CanvasHudOx() <= 0) {
         return false;
     }
     int offset_x;
@@ -667,7 +672,7 @@ bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int 
 bool InvalidateSubscreenPanelArt(int wide_mode, int object, int frame, int image, int left,
                                  int top, unsigned int flags)
 {
-    if (wide_mode == W8_PANEL_WIDE_NONE || !CanvasWideLayoutActive()) {
+    if (wide_mode == W8_PANEL_WIDE_NONE || CanvasHudOx() <= 0) {
         return false;
     }
     int offset_x;

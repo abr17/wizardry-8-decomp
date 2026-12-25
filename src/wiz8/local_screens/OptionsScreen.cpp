@@ -1470,23 +1470,37 @@ void W8OptionsAdvancedGraphicsPanel::Populate()
     AddDisplaySettings(); /* mod: display mode and resolution */
 }
 
-/* ---- Mod (2026-10-22): frame rate limit, Video page 3 ----
-   The patch's own frame cap ([Display] MaxFps, canvas.h): a slider with three stops, 30 / 60 /
-   120 (the number next to it), under it an "Unlimited" toggle (MaxFps=0) like the Audio page's
-   mute toggle under each volume slider. Applied at once and written to wiz8wide.ini. */
+/* ---- Mod (2026-10-22, 2026-12-25): frame rate limit and HUD width, Video page 3 ----
+   Two of the patch's own settings of one kind: a slider with three stops, the value next to it,
+   and under it a toggle that takes the limit off, like the Audio page's mute toggle under each
+   volume slider. Frame rate ([Display] MaxFps, canvas.h): 30 / 60 / 120, "Unlimited" (0). HUD
+   width ([Display] MaxHudAspect): 4:3 / 16:9 / 21:9, "Auto" (as wide as the screen). Written to
+   wiz8wide.ini at once; the frame rate is in force from then on, the HUD takes its width when
+   the main screen opens again. */
 namespace {
 
 const int kFrameRateSteps[3] = {30, 60, 120};
 const wchar_t* const kFrameRateTexts[3] = {L"30", L"60", L"120"};
+const int kHudWidthSteps[3] = {W8_HUD_4_3, W8_HUD_16_9, W8_HUD_21_9};
+const wchar_t* const kHudWidthTexts[3] = {L"4:3", L"16:9", L"21:9"};
+
+/* One setting of the page. */
+struct W8StepSetting {
+    const wchar_t* const* texts; /* of the three stops */
+    W8OptionsSlider* slider;
+    W8TextControl* toggle;
+    W8TextBuffer* value_text;
+    float position; /* slider value: 0, 1 or 2 */
+    bool no_limit;  /* the toggle is on */
+};
 
 class W8OptionsFrameRatePanel : public W8OptionsPanel,
                                 public W8HorizontalRangeThumbListener,
                                 public W8TextControl::Listener {
 public:
-    W8OptionsFrameRatePanel()
-        : W8OptionsPanel(W8_FRAME_RATE_OPTIONS_PANEL), m_slider(0), m_unlimited_button(0), m_value_text(0),
-          m_position(1.0f), m_unlimited(0)
+    W8OptionsFrameRatePanel() : W8OptionsPanel(W8_FRAME_RATE_OPTIONS_PANEL)
     {
+        memset(m_settings, 0, sizeof(m_settings));
     }
     virtual void Populate() override;
     virtual void OnDrag(W8HorizontalRangeThumb* thumb) override;
@@ -1494,6 +1508,7 @@ public:
     virtual void OnPrimary(W8TextControl* control) override;
 
 private:
+    enum { FRAME_RATE, HUD_WIDTH, SETTINGS };
     enum { TEXT_NORMAL = 4 };
 
     static int NearestStep(float position)
@@ -1501,108 +1516,140 @@ private:
         int step = static_cast<int>(position + 0.5f);
         return step < 0 ? 0 : step > 2 ? 2 : step;
     }
-    void ShowValue(int step)
+    /* The setting a slider or a toggle belongs to, SETTINGS = none. */
+    int FindSetting(const W8HorizontalRangeThumb* thumb, const W8TextControl* control) const
     {
-        m_value_text->SetText(m_unlimited ? L"" : kFrameRateTexts[step], g_options_detail_font);
+        int index = 0;
+        while (index < SETTINGS && (thumb == 0 || m_settings[index].slider != thumb) &&
+               (control == 0 || m_settings[index].toggle != control)) {
+            ++index;
+        }
+        return index;
+    }
+    void AddSetting(int index, const wchar_t* label, const wchar_t* toggle_label,
+                    const wchar_t* const* texts, const wchar_t* value);
+    void ShowValue(const W8StepSetting& setting, int step)
+    {
+        setting.value_text->SetText(setting.no_limit ? L"" : setting.texts[step],
+                                    g_options_detail_font);
         Invalidate(0);
         /* the panel background covers the page strip: redraw it too, as the keyboard pages do
            (W8OptionsKeyboardPanel::Invalidate) */
         g_options_screen->m_menu_set->Invalidate(0);
     }
+    void Store(int index)
+    {
+        const W8StepSetting& setting = m_settings[index];
+        const int step = NearestStep(setting.position);
+        if (index == FRAME_RATE) {
+            DisplaySetMaxFps(setting.no_limit ? 0 : kFrameRateSteps[step]);
+        } else {
+            DisplaySetMaxHudAspect(setting.no_limit ? static_cast<int>(W8_HUD_AUTO)
+                                                    : kHudWidthSteps[step]);
+        }
+    }
 
-    W8OptionsSlider* m_slider;
-    W8TextControl* m_unlimited_button;
-    W8TextBuffer* m_value_text;
-    float m_position; /* slider value: 0, 1 or 2 */
-    int m_unlimited;
+    W8StepSetting m_settings[SETTINGS];
 };
+
+/* position and no_limit are set; value: the text beside the slider. */
+void W8OptionsFrameRatePanel::AddSetting(int index, const wchar_t* label,
+                                         const wchar_t* toggle_label, const wchar_t* const* texts,
+                                         const wchar_t* value)
+{
+    W8StepSetting& setting = m_settings[index];
+    setting.texts = texts;
+    m_content_top += 22;
+    const int top = m_content_top;
+    setting.slider = AddSliderText(label, &setting.position);
+    setting.slider->m_minimumPosition = 0.0f;
+    setting.slider->m_maximumPosition = 2.0f;
+    setting.slider->UpdatePixelPosition();
+    setting.slider->m_listener = this;
+    setting.slider->SetEnabled(!setting.no_limit);
+    /* the value just left of the slider, at the same (right) edge */
+    W8ControlsRect bounds = {m_bounds.left + 20, m_bounds.top + top, m_bounds.left + 0xc9 - 8,
+                             m_bounds.top + top + 22};
+    setting.value_text =
+        new W8TextBuffer(&bounds, const_cast<wchar_t*>(L""), g_options_detail_font,
+                         g_W8TextBufferAlignTop | g_W8TextBufferAlignRight, TEXT_NORMAL);
+    m_text_buffers.Add(setting.value_text);
+    setting.value_text->SetText(setting.no_limit ? L"" : value, g_options_detail_font);
+
+    /* right under the slider, as the Audio page's mute toggle (AddChoiceButton) */
+    setting.toggle = AddChoiceButtonText(toggle_label);
+    setting.toggle->m_listener = this;
+    if (setting.no_limit) {
+        setting.toggle->EnableSecondaryState(false);
+    }
+}
 
 void W8OptionsFrameRatePanel::Populate()
 {
     const int fps = DisplayMaxFps();
-    m_unlimited = fps == 0 ? 1 : 0;
+    m_settings[FRAME_RATE].no_limit = fps == 0;
     /* an ini value between the stops (hand-edited) shows the nearest one until moved */
-    m_position = fps == 0 ? 1.0f : fps <= 45 ? 0.0f : fps <= 90 ? 1.0f : 2.0f;
+    m_settings[FRAME_RATE].position = fps == 0 ? 1.0f : fps <= 45 ? 0.0f : fps <= 90 ? 1.0f : 2.0f;
+    /* the rate in force, also a hand-edited one between the stops (until moved) */
+    wchar_t text[16];
+    swprintf(text, L"%d", fps);
+    AddSetting(
+        FRAME_RATE,
+        LocalizedOr(L"Frame rate limit", L"Bildratenlimit", L"Limite d'images", L"Частота кадров"),
+        UnlimitedLabel(), kFrameRateTexts, text);
 
-    m_content_top += 22;
-    const int top = m_content_top;
-    m_slider = AddSliderText(LocalizedOr(L"Frame rate limit", L"Bildratenlimit", L"Limite d'images",
-                                         L"Частота кадров"),
-                             &m_position);
-    m_slider->m_minimumPosition = 0.0f;
-    m_slider->m_maximumPosition = 2.0f;
-    m_slider->UpdatePixelPosition();
-    m_slider->m_listener = this;
-    m_slider->SetEnabled(!m_unlimited);
-    /* the number just left of the slider, at the same (right) edge */
-    W8ControlsRect bounds = {m_bounds.left + 20, m_bounds.top + top, m_bounds.left + 0xc9 - 8,
-                             m_bounds.top + top + 22};
-    m_value_text = new W8TextBuffer(&bounds, const_cast<wchar_t*>(L""), g_options_detail_font,
-                                    g_W8TextBufferAlignTop | g_W8TextBufferAlignRight, TEXT_NORMAL);
-    m_text_buffers.Add(m_value_text);
-    if (m_unlimited) {
-        m_value_text->SetText(L"", g_options_detail_font);
-    } else {
-        /* the rate in force, also a hand-edited one between the stops (until moved) */
-        wchar_t digits[8];
-        wchar_t text[8];
-        int count = 0;
-        int value = fps;
-        do {
-            digits[count++] = static_cast<wchar_t>(L'0' + value % 10);
-            value /= 10;
-        } while (value > 0 && count < 7);
-        int length = 0;
-        while (count > 0) {
-            text[length++] = digits[--count];
+    const int aspect = DisplayMaxHudAspect();
+    int step = 1; /* with "Auto": 16:9 once the toggle goes off */
+    for (int index = 0; index < 3; ++index) {
+        if (kHudWidthSteps[index] == aspect) {
+            step = index;
         }
-        text[length] = L'\0';
-        m_value_text->SetText(text, g_options_detail_font);
     }
-
-    /* "Unlimited" right under the slider, as the Audio page's mute toggle (AddChoiceButton) */
-    m_unlimited_button = AddChoiceButtonText(UnlimitedLabel());
-    m_unlimited_button->m_listener = this;
-    if (m_unlimited) {
-        m_unlimited_button->EnableSecondaryState(false);
-    }
+    m_settings[HUD_WIDTH].no_limit = aspect == W8_HUD_AUTO;
+    m_settings[HUD_WIDTH].position = static_cast<float>(step);
+    AddSetting(
+        HUD_WIDTH, LocalizedOr(L"HUD width", L"HUD-Breite", L"Largeur du HUD", L"Ширина худа"),
+        LocalizedOr(L"Auto", L"Auto", L"Auto", L"Авто"), kHudWidthTexts, kHudWidthTexts[step]);
 }
 
 void W8OptionsFrameRatePanel::OnDrag(W8HorizontalRangeThumb* thumb)
 {
-    if (thumb == m_slider) {
-        ShowValue(NearestStep(m_slider->m_position));
+    const int index = FindSetting(thumb, 0);
+    if (index < SETTINGS) {
+        ShowValue(m_settings[index], NearestStep(thumb->m_position));
     }
 }
 
 void W8OptionsFrameRatePanel::OnDragEnd(W8HorizontalRangeThumb* thumb)
 {
-    if (thumb != m_slider) {
+    const int index = FindSetting(thumb, 0);
+    if (index >= SETTINGS) {
         return;
     }
     /* snap to the stop (a click on the track without dragging also lands here) */
-    const int step = NearestStep(m_slider->m_position);
-    m_position = static_cast<float>(step);
-    m_slider->m_position = m_position;
-    m_slider->UpdatePixelPosition();
-    m_slider->Invalidate(false);
-    ShowValue(step);
-    DisplaySetMaxFps(kFrameRateSteps[step]);
+    W8StepSetting& setting = m_settings[index];
+    const int step = NearestStep(thumb->m_position);
+    setting.position = static_cast<float>(step);
+    thumb->m_position = setting.position;
+    thumb->UpdatePixelPosition();
+    thumb->Invalidate(false);
+    ShowValue(setting, step);
+    Store(index);
 }
 
 void W8OptionsFrameRatePanel::OnPrimary(W8TextControl* control)
 {
-    if (control != m_unlimited_button) {
+    const int index = FindSetting(0, control);
+    if (index >= SETTINGS) {
         return;
     }
-    const bool unlimited =
+    W8StepSetting& setting = m_settings[index];
+    setting.no_limit =
         (static_cast<unsigned char>(control->m_stateFlags) & g_W8TextControlStateSecondary) != 0;
-    m_unlimited = unlimited ? 1 : 0;
-    m_slider->SetEnabled(!unlimited);
-    m_slider->Invalidate(false);
-    const int step = NearestStep(m_position);
-    ShowValue(step);
-    DisplaySetMaxFps(unlimited ? 0 : kFrameRateSteps[step]);
+    setting.slider->SetEnabled(!setting.no_limit);
+    setting.slider->Invalidate(false);
+    ShowValue(setting, NearestStep(setting.position));
+    Store(index);
 }
 
 W8OptionsPanel* CreateFrameRateOptionsPanel(void)
