@@ -44,11 +44,13 @@ bool ModernMapDragging(void);
 /* [Experimental] OriginalFixes=1: fixes of the original game's own bugs (OriginalFixes.cpp):
    the region link file left open on an empty .RLK, and the archive open file array grown in
    bytes instead of entries (together the silent crash after ~20 loads of Arnika Road), the
-   crash on exit after the window is closed (Alt+F4, the X in window mode), and the radar and
+   crash on exit after the window is closed (Alt+F4, the X in window mode), the radar and
    formation board surfaces leaked on every redraw (in the transplanted RefreshRadarMap /
-   RefreshFormationBoard, MGSRadarMap.cpp / MGSFormation.cpp). Read once and cached; the
-   setter writes the ini and applies at once. Install: HybridInstall, once; patches the
-   original code over its exact bytes and returns a line for wiz8hy.log. */
+   RefreshFormationBoard, MGSRadarMap.cpp / MGSFormation.cpp), and wall pieces missing near
+   the edge of a region-grid cell (the next cells' region-link lists, in the transplanted
+   W8Octree::CollectVisibleCells, Octree.cpp). Read once and cached; the setter writes the
+   ini and applies at once. Install: HybridInstall, once; patches the original code over its
+   exact bytes and returns a line for wiz8hy.log. */
 bool ExperimentalOriginalFixesEnabled(void);
 void ExperimentalSetOriginalFixes(bool enabled);
 const char* ExperimentalInstallOriginalFixes(void);

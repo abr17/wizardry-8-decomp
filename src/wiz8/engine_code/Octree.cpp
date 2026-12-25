@@ -19,6 +19,7 @@
 #include "wiz8/engine_code/GameData.h"
 #include "wiz8/engine_code/GDCamera.h"
 #include "wiz8/engine_code/GDProp.h"
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
 #include "wiz8/engine_code/Levels.h"
 #include "wiz8/float_constants.h"
 #include "wiz8/geometry.h"
@@ -835,6 +836,60 @@ void W8Octree::BuildFrustumPlanes()
     }
 }
 
+/* Experimental (experimental.h, OriginalFixes): the original's region-link lists (.rlk) miss
+   pieces that a camera near a cell face can see. The editor filed each sample's links under the
+   sample's own region-grid cell, and the samples are sparse, so a wall part seen only from the
+   edge of a cell is named by the next cell's list and not by this one (seen at a corridor end in
+   Monastery1: a pale triangle where a wall meets an arch, the camera 0.3 units inside cell 10 2
+   13; its list has 55 links, the next cell 11 2 13 has 59 and names the piece; the original game
+   shows the same hole).
+   This adds the lists of all 8 cells of the 2 x 2 x 2 block around the camera (its own cell and
+   the next cell toward the nearer face on each axis: 3 face, 3 edge and 1 corner neighbour) to the
+   list in use, m_projected_regions, before MarkVisibleRegions and the IntersectWith in
+   UpdateVisibility read it, so a piece any of them names is drawn. The camera's own cell is added
+   again on purpose: this code rounds the cell index through a float, which within about one float
+   step of a face can differ from the original's, and the block must not depend on it.
+   Not while the camera stands in a region volume (m_location_region_matched): there the original
+   puts the volume's own list in place of the cell's, and what that leaves out may be meant.
+   The lists only remove what they do not name, so this can only add regions (hidden ones cost a
+   little drawing, nothing else); the reaches of LetFarVolumesThrough stay right, since the list in
+   use is still in the union. */
+static void AddNextCellsRegionLinks(W8Octree* octree)
+{
+    const W8OctSpatialState& spatial = octree->m_spatial;
+    int link_cell[3];
+    int toward[3];
+    for (int axis = 0; axis < 3; ++axis) {
+        float position = ((&octree->view.camera_location.x)[axis] - (&spatial.m_minimum.x)[axis]) /
+                         spatial.m_region_grid_cell;
+        if (!(position >= 0.0f)) {
+            return; /* outside the level's box */
+        }
+        link_cell[axis] = static_cast<int>(position);
+        toward[axis] = (position - static_cast<float>(link_cell[axis]) < g_float_half) ? -1 : 1;
+    }
+    for (int corner = 0; corner < 8; ++corner) {
+        int next[3];
+        bool usable = true;
+        for (int axis = 0; axis < 3; ++axis) {
+            next[axis] = link_cell[axis] + (((corner >> axis) & 1) != 0 ? toward[axis] : 0);
+            if (next[axis] < 0 || next[axis] >= spatial.m_region_cells_per_axis ||
+                next[axis] > 0xff) {
+                usable = false;
+            }
+        }
+        if (!usable) {
+            continue;
+        }
+        unsigned int key =
+            ((octree->m_region_mask * 0x100 + next[0]) * 0x100 + next[1]) * 0x100 + next[2];
+        for (int slot = octree->m_pRegionLinks->FindNextEntry(&key, -1); slot != -1;
+             slot = octree->m_pRegionLinks->FindNextEntry(&key, slot)) {
+            octree->m_projected_regions->Set(octree->m_pRegionLinks->entries[slot].value);
+        }
+    }
+}
+
 /* Mod (draw distance): how far the region-link list is trusted for the cells of this frame. */
 struct W8FarCells {
     bool let_through;    /* there is a list and k > 1: the cells beyond the reach pass it */
@@ -846,8 +901,9 @@ struct W8FarCells {
 /* Mod (draw distance, wiz8wide.ini [Display] ViewDistance k): far scenery popped up in clear air
    above k = 1. m_projected_regions is the region-link list (.rlk) of the camera's region-grid cell
    or of the region volume it stands in (CollectVisibleRegions 0x00430d50,
-   ProjectLinkedRegionsForLocation 0x00431050), and UpdateVisibility 0x004304a0 drops every region
-   the list does not name. The level editor built the lists (BuildRegionLinks 0x004314c0, SampleRegionLinks
+   ProjectLinkedRegionsForLocation 0x00431050; with OriginalFixes on, also the next cells' lists,
+   AddNextCellsRegionLinks), and UpdateVisibility 0x004304a0 drops every region the list does not
+   name. The level editor built the lists (BuildRegionLinks 0x004314c0, SampleRegionLinks
    0x00431e10) from test renders with the level's own far plane F0 (WorldGetFarClip), so a list is
    complete only to about F0 (off axis its 120-degree probe reaches farther, so it names some far
    pieces, not all). At k > 1 the far plane and the fog are at k x F0: a far rock stayed cut until
@@ -981,11 +1037,16 @@ static bool CellBeyondReach(const W8Octree* octree, const W8FarCells& cells, sho
    PointInsideFrustum first. Either way the reached node contributes
    the region stored at its branch head.
 
-   Mod: above draw distance k = 1 the regions too far for the region-link lists pass them. */
+   Mod: between the setup helpers the region-link lists of the next cells are added (OriginalFixes),
+   and above draw distance k = 1 the regions too far for the lists pass them. */
 // FUNCTION: WIZ8 0x0042fe90
 void W8Octree::CollectVisibleCells()
 {
     BuildFrustumPlanes();
+    if (m_projected_regions_valid && m_location_region_matched == 0 && m_region_links_ready &&
+        m_pRegionLinks != 0 && ExperimentalOriginalFixesEnabled()) {
+        AddNextCellsRegionLinks(this);
+    }
     MarkVisibleRegions();
     const W8FarCells far_cells = LetFarVolumesThrough(this);
     short radius =

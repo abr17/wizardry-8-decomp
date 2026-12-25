@@ -27,7 +27,12 @@
    4. The radar and the formation board never delete the surfaces their sprites were copied
       from (a leak on every level load and radar show). Not a patch here: RefreshRadarMap and
       RefreshFormationBoard are transplanted, and their C++ (MGSRadarMap.cpp, MGSFormation.cpp)
-      deletes the surfaces when the switch is on. */
+      deletes the surfaces when the switch is on.
+   5. The level's region-link lists (.RLK) can miss a wall piece seen only from near the edge
+      of a region-grid cell (the piece is named only by the next cell's list), so it is not
+      drawn until the camera crosses into that cell (seen in Monastery1). Not a patch here
+      either: W8Octree::CollectVisibleCells is transplanted, and its C++ (Octree.cpp) adds the
+      lists of the next cells toward the nearer face on each axis when the switch is on. */
 #include <windows.h>
 #include <string.h>
 #include "wiz8/experimental.h"
