@@ -2175,9 +2175,9 @@ void W8OptionsPanel::AddChoicesText(const wchar_t* label, int count, const wchar
    Second "Video" page. The choice is written to wiz8wide.ini and applied immediately
    (VideoApplyDisplaySettings) if the screen aspect ratio does not change; otherwise - from
    the next launch (different canvas width), which a line under the setting says.
-   The resolution is chosen with the same selector as class and race in character
-   creation: arrows on the sides and a field that opens a list on click
-   (images CG_Buttons.sti / CG_Profession.sti, like W8CharacterStatsRow). */
+   The resolution is chosen from a list that opens on a click on its field, in the look of
+   the class and race lists of character creation (CG_Profession.sti) with the game's scroll
+   bar (Main_Scroll.sti): every size at once, grouped by screen shape. */
 
 namespace {
 
@@ -2186,12 +2186,43 @@ struct W8ScreenSize {
     int height;
 };
 
+/* The shapes the list is grouped by, widest first. 21:9 is a trade name: the screens sold
+   under it are 2.33 to 2.4 wide, the middle of that is 64:27. */
+struct W8ScreenShape {
+    const wchar_t* name;
+    double ratio;
+};
+const W8ScreenShape kScreenShapes[] = {
+    {L"32:9", 32.0 / 9}, {L"21:9", 64.0 / 27}, {L"16:9", 16.0 / 9}, {L"16:10", 16.0 / 10},
+    {L"3:2", 3.0 / 2},   {L"4:3", 4.0 / 3},    {L"5:4", 5.0 / 4}};
+
+/* Window sizes of the wide and 3:2 shapes: a monitor of another shape has no such modes, but
+   a window may have them. Listed in window mode, those that fit the desktop. */
+const W8ScreenSize kWindowSizes[] = {
+    {5120, 1440}, {3840, 1080}, {2560, 720},  {1920, 540},                            /* 32:9 */
+    {5120, 2160}, {3840, 1600}, {3440, 1440}, {2560, 1080}, {1720, 720}, {1280, 540}, /* 21:9 */
+    {3000, 2000}, {2160, 1440}, {1920, 1280}, {1440, 960},  {1080, 720}};             /* 3:2 */
+
 enum {
-    W8_SCREEN_SIZE_MAX = 24,
-    W8_DROPDOWN_ROWS = 10, /* how many rows the open list shows */
-    W8_DROPDOWN_X = 0xa5,  /* left edge of the selector in the panel (the arrow) */
-    W8_CG_BUTTONS = 0x10a, /* Char Generation\CG_Buttons.sti: arrows */
-    W8_CG_FIELD = 0x104    /* Char Generation\CG_Profession.sti: field and list rows */
+    W8_SCREEN_SIZE_MAX = 64,
+    W8_SCREEN_SHAPES = sizeof(kScreenShapes) / sizeof(kScreenShapes[0]), /* also: "other" */
+    W8_RESOLUTION_ROW_MAX = W8_SCREEN_SIZE_MAX + W8_SCREEN_SHAPES + 1,
+
+    W8_CG_FIELD = 0x104,     /* Char Generation\CG_Profession.sti: field and list frames */
+    W8_CG_FIELD_W = 0x7e,    /* their width */
+    W8_CG_FIELD_H = 0x16,    /* height of the field and of a middle piece of the list */
+    W8_CG_LIST_END_H = 0x18, /* height of the list's top and bottom pieces */
+    W8_SCROLL_BAR = 0x86,    /* Main Interface\Main_Scroll.sti: arrows and thumb */
+    W8_SCROLL_BAR_W = 0x10,
+    W8_SCROLL_THUMB_H = 10,
+
+    W8_RESOLUTION_LEFT = 0x95,     /* the field and the list in the panel; the right edge is */
+    W8_RESOLUTION_RIGHT = 0x161,   /* that of the check boxes, which the open list covers */
+    W8_RESOLUTION_LIST_TOP = 0x1d, /* the open list reaches this high at most */
+    W8_RESOLUTION_ROW_H = 18,
+    W8_RESOLUTION_FRAME = 3,   /* the frame above the first and below the last row */
+    W8_RESOLUTION_INDENT = 14, /* sizes stand to the right of their group's heading */
+    W8_WHEEL_ROWS = 3
 };
 
 int g_display_mode_value; /* what is selected in the mode group */
@@ -2199,52 +2230,74 @@ int g_display_width;      /* selected resolution (window / full screen) */
 int g_display_height;
 W8ScreenSize g_screen_sizes[W8_SCREEN_SIZE_MAX]; /* 32-bit monitor modes, largest first */
 int g_screen_size_count;
-wchar_t g_resolution_text[32];
-wchar_t g_entry_texts[W8_DROPDOWN_ROWS][32];
+W8ScreenSize g_desktop; /* the resolution Windows runs at, read when the page or the list opens */
 W8TextBuffer* g_display_note;
 
+class W8ResolutionList;
 struct W8ResolutionDropdown {
-    W8TextControl* decrement;
     W8TextControl* value;
-    W8TextControl* increment;
-    W8TextControl* entries[W8_DROPDOWN_ROWS];
-    int entry_count;
-    bool open;
-    int list_top; /* list rows, 640-screen coordinates (without the edge shift) */
-    int list_bottom;
-    int list_left;
-    int list_right;
+    W8ResolutionList* list;
     const W8OptionsPanel* owner; /* panel with the list (comparison only, never dereferenced) */
 };
+W8ResolutionDropdown g_dropdown;
+
 /* The last value saved in the ini - we go back to it if the monitor does not
    support the selected full-screen mode. */
 int g_saved_mode;
 int g_saved_width;
 int g_saved_height;
-W8ResolutionDropdown g_dropdown;
 
-void FormatSize(wchar_t* out, int width, int height)
+/* value: not negative. */
+wchar_t* AppendNumber(wchar_t* out, int value)
 {
-    /* "1920 x 1080" without _snwprintf (UCRT in the hybrid is not initialized) */
-    const int parts[2] = {width, height};
-    for (int part = 0; part < 2; ++part) {
-        wchar_t digits[12];
-        int count = 0;
-        int value = parts[part] > 0 ? parts[part] : 0;
-        do {
-            digits[count++] = static_cast<wchar_t>(L'0' + value % 10);
-            value /= 10;
-        } while (value > 0 && count < 11);
-        while (count > 0) {
-            *out++ = digits[--count];
-        }
-        if (part == 0) {
-            *out++ = L' ';
-            *out++ = L'x';
-            *out++ = L' ';
+    /* without _snwprintf (UCRT in the hybrid is not initialized) */
+    wchar_t digits[12];
+    int count = 0;
+    do {
+        digits[count++] = static_cast<wchar_t>(L'0' + value % 10);
+        value /= 10;
+    } while (value > 0 && count < 11);
+    while (count > 0) {
+        *out++ = digits[--count];
+    }
+    return out;
+}
+
+/* "1920 x 1080", and "2560 x 1600 (desktop)" for the resolution Windows runs at. */
+void FormatSize(wchar_t (&out)[48], int width, int height)
+{
+    wchar_t* end = AppendNumber(out, width);
+    wcscpy(end, L" x ");
+    end = AppendNumber(end + 3, height);
+    *end = L'\0';
+    if (width == g_desktop.width && height == g_desktop.height) {
+        wcscpy(end, LocalizedOr(L" (desktop)", L" (Desktop)", L" (bureau)", L" (системное)"));
+    }
+}
+
+/* Adds a size to a list sorted by descending area; a known one is skipped, from a full
+   list the smallest drops off. */
+void InsertScreenSize(W8ScreenSize* sizes, int* count, int width, int height)
+{
+    for (int index = 0; index < *count; ++index) {
+        if (sizes[index].width == width && sizes[index].height == height) {
+            return;
         }
     }
-    *out = L'\0';
+    int at = *count;
+    while (at > 0 && sizes[at - 1].width * sizes[at - 1].height < width * height) {
+        if (at < W8_SCREEN_SIZE_MAX) {
+            sizes[at] = sizes[at - 1];
+        }
+        --at;
+    }
+    if (at < W8_SCREEN_SIZE_MAX) {
+        sizes[at].width = width;
+        sizes[at].height = height;
+        if (*count < W8_SCREEN_SIZE_MAX) {
+            ++*count;
+        }
+    }
 }
 
 /* The monitor's mode list is long (1300+ entries with every refresh rate on a modern
@@ -2295,110 +2348,76 @@ static void CollectScreenSizesNow(void)
     for (DWORD index = 0; EnumDisplaySettingsA(0, index, &mode); ++index) {
         const int w = static_cast<int>(mode.dmPelsWidth);
         const int h = static_cast<int>(mode.dmPelsHeight);
-        if (mode.dmBitsPerPel != 32 || w < 640 || h < 480 || w > desktop_w || h > desktop_h) {
-            continue;
-        }
-        bool known = false;
-        for (int k = 0; k < g_screen_size_count; ++k) {
-            known = known || (g_screen_sizes[k].width == w && g_screen_sizes[k].height == h);
-        }
-        if (known) {
-            continue;
-        }
-        /* insertion sorted by descending area; extra small ones drop off */
-        int at = g_screen_size_count < W8_SCREEN_SIZE_MAX ? g_screen_size_count : W8_SCREEN_SIZE_MAX;
-        while (at > 0 && g_screen_sizes[at - 1].width * g_screen_sizes[at - 1].height < w * h) {
-            if (at < W8_SCREEN_SIZE_MAX) {
-                g_screen_sizes[at] = g_screen_sizes[at - 1];
-            }
-            --at;
-        }
-        if (at < W8_SCREEN_SIZE_MAX) {
-            g_screen_sizes[at].width = w;
-            g_screen_sizes[at].height = h;
-            if (g_screen_size_count < W8_SCREEN_SIZE_MAX) {
-                ++g_screen_size_count;
-            }
+        if (mode.dmBitsPerPel == 32 && w >= 640 && h >= 480 && w <= desktop_w && h <= desktop_h) {
+            InsertScreenSize(g_screen_sizes, &g_screen_size_count, w, h);
         }
     }
-    if (g_screen_size_count == 0) {
-        g_screen_sizes[0].width = desktop_w;
-        g_screen_sizes[0].height = desktop_h;
-        g_screen_size_count = 1;
-    }
+    InsertScreenSize(g_screen_sizes, &g_screen_size_count, desktop_w, desktop_h);
 }
 
-/* Which resolutions go into the open list (it has 10 rows, while a
-   monitor can have 20+ modes): the Windows resolution, the classic 4:3 ones for those who
-   want it as in the original, then the largest of the rest. The arrows
-   cycle through all modes. */
-int g_entry_size_index[W8_DROPDOWN_ROWS];
-
-int ChooseDropdownEntries(void)
+bool IsMonitorMode(int width, int height)
 {
-    bool chosen[W8_SCREEN_SIZE_MAX] = {};
-    int count = 0;
-    int desktop_w;
-    int desktop_h;
-    DisplayDesktopSize(&desktop_w, &desktop_h);
-    const W8ScreenSize wanted[] = {{desktop_w, desktop_h},
-                                   {g_display_width, g_display_height}, /* currently selected */
-                                   {640, 480},   {800, 600},  {1024, 768},
-                                   {1280, 960},  {1600, 1200}};
-    for (int w = 0; w < static_cast<int>(sizeof(wanted) / sizeof(wanted[0])); ++w) {
-        for (int k = 0; k < g_screen_size_count && count < W8_DROPDOWN_ROWS; ++k) {
-            if (!chosen[k] && g_screen_sizes[k].width == wanted[w].width &&
-                g_screen_sizes[k].height == wanted[w].height) {
-                chosen[k] = true;
-                ++count;
+    for (int index = 0; index < g_screen_size_count; ++index) {
+        if (g_screen_sizes[index].width == width && g_screen_sizes[index].height == height) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Index in kScreenShapes, or W8_SCREEN_SHAPES. 2 % off is still the same shape: 1366x768 and
+   1360x768 are sold as 16:9. */
+int ScreenShape(const W8ScreenSize& size)
+{
+    for (int shape = 0; shape < W8_SCREEN_SHAPES; ++shape) {
+        const double off = size.width / (size.height * kScreenShapes[shape].ratio);
+        if (off > 0.98 && off < 1.02) {
+            return shape;
+        }
+    }
+    return W8_SCREEN_SHAPES;
+}
+
+/* A row of the open list: a size, or the heading of a group (no size). */
+struct W8ResolutionRow {
+    int shape;
+    W8ScreenSize size;
+};
+
+int BuildResolutionRows(W8ResolutionRow (&rows)[W8_RESOLUTION_ROW_MAX])
+{
+    W8ScreenSize sizes[W8_SCREEN_SIZE_MAX];
+    int size_count = g_screen_size_count;
+    memcpy(sizes, g_screen_sizes, sizeof(sizes));
+    if (g_display_mode_value == W8_DISPLAY_WINDOW) {
+        for (int index = 0;
+             index < static_cast<int>(sizeof(kWindowSizes) / sizeof(kWindowSizes[0])); ++index) {
+            const W8ScreenSize& size = kWindowSizes[index];
+            if (size.width <= g_desktop.width && size.height <= g_desktop.height) {
+                InsertScreenSize(sizes, &size_count, size.width, size.height);
             }
         }
     }
-    for (int k = 0; k < g_screen_size_count && count < W8_DROPDOWN_ROWS; ++k) {
-        if (!chosen[k]) {
-            chosen[k] = true;
+    int count = 0;
+    for (int shape = 0; shape <= W8_SCREEN_SHAPES; ++shape) {
+        bool headed = false;
+        for (int index = 0; index < size_count; ++index) {
+            if (ScreenShape(sizes[index]) != shape) {
+                continue;
+            }
+            if (!headed) {
+                rows[count].shape = shape;
+                rows[count].size.width = 0;
+                rows[count].size.height = 0;
+                ++count;
+                headed = true;
+            }
+            rows[count].shape = shape;
+            rows[count].size = sizes[index];
             ++count;
         }
     }
-    int at = 0;
-    for (int k = 0; k < g_screen_size_count; ++k) {
-        if (chosen[k]) {
-            g_entry_size_index[at++] = k; /* in list order: from largest to smallest */
-        }
-    }
-    return at;
-}
-
-/* The current resolution is not among the monitor modes (entered in the ini by hand):
-   the arrow takes the nearest larger (larger) or smaller one by area. The list is from
-   largest to smallest. */
-int NearestSizeIndex(bool larger)
-{
-    const int area = g_display_width * g_display_height;
-    if (larger) {
-        for (int k = g_screen_size_count - 1; k >= 0; --k) {
-            if (g_screen_sizes[k].width * g_screen_sizes[k].height > area) {
-                return k;
-            }
-        }
-        return 0;
-    }
-    for (int k = 0; k < g_screen_size_count; ++k) {
-        if (g_screen_sizes[k].width * g_screen_sizes[k].height < area) {
-            return k;
-        }
-    }
-    return g_screen_size_count - 1;
-}
-
-int CurrentSizeIndex(void)
-{
-    for (int k = 0; k < g_screen_size_count; ++k) {
-        if (g_screen_sizes[k].width == g_display_width && g_screen_sizes[k].height == g_display_height) {
-            return k;
-        }
-    }
-    return -1;
+    return count;
 }
 
 /* Redraw the whole screen, as after closing a dialog: for text of a new
@@ -2426,30 +2445,13 @@ void UpdateDropdown(void)
     if (g_dropdown.value == 0) {
         return;
     }
+    DisplayDesktopSize(&g_desktop.width, &g_desktop.height);
     const bool borderless = g_display_mode_value == W8_DISPLAY_BORDERLESS;
-    if (borderless) {
-        int desktop_w;
-        int desktop_h;
-        DisplayDesktopSize(&desktop_w, &desktop_h);
-        FormatSize(g_resolution_text, desktop_w, desktop_h);
-    } else {
-        FormatSize(g_resolution_text, g_display_width, g_display_height);
-    }
-    g_dropdown.value->m_textBuffer.SetText(g_resolution_text, g_options_detail_font);
+    wchar_t text[48];
+    FormatSize(text, borderless ? g_desktop.width : g_display_width,
+               borderless ? g_desktop.height : g_display_height);
+    g_dropdown.value->m_textBuffer.SetText(text, g_options_detail_font);
     g_dropdown.value->SetEnabled(!borderless);
-    g_dropdown.decrement->SetEnabled(!borderless);
-    g_dropdown.increment->SetEnabled(!borderless);
-}
-
-void SetDropdownOpen(bool open)
-{
-    g_dropdown.open = open;
-    for (int index = 0; index < g_dropdown.entry_count; ++index) {
-        g_dropdown.entries[index]->SetActive(open);
-        g_dropdown.entries[index]->SetEnabled(open);
-        /* the hover highlight must not survive closing the list */
-        g_dropdown.entries[index]->m_textBuffer.SetFontStateIndex(-1);
-    }
 }
 
 /* Save the choice and apply it: immediately if the aspect ratio is the same, otherwise show
@@ -2499,93 +2501,336 @@ void ApplyDisplaySelection(void)
     RefreshOptionsScreen();
 }
 
-void SelectSize(int index)
+/* A frame of CG_Profession.sti wider than it is drawn: its left end and its right end. The
+   caller paints the inside over the seam. */
+void DrawWideFrame(int sprite, int left, int top, int right)
 {
-    if (index < 0 || index >= g_screen_size_count) {
-        return;
-    }
-    g_display_width = g_screen_sizes[index].width;
-    g_display_height = g_screen_sizes[index].height;
-    ApplyDisplaySelection();
+    DrawCatalogImage(FRAME_BUFFER, W8_CG_FIELD, 0, sprite, left, top, VO_BLT_SRCTRANSPARENCY, 0);
+    DrawCatalogImage(FRAME_BUFFER, W8_CG_FIELD, 0, sprite, right - W8_CG_FIELD_W, top,
+                     VO_BLT_SRCTRANSPARENCY, 0);
 }
 
-/* Open list row: hover highlight, as in character creation. */
-class W8DropdownEntry : public W8TextControl {
+unsigned short ListBlack(void)
+{
+    return Get16BPPColor(FROMRGB(1, 1, 1)); /* the black of the frames: plain 0 is see-through */
+}
+
+/* The closed selector: the chosen size and the triangle of the original's frame. */
+class W8ResolutionField : public W8TextControl {
 public:
-    W8DropdownEntry(Controls* owner, int left, int top, int height, int sprite, int text_offset)
-        : W8TextControl(owner, 0xffffffff, left, top, left + 0x7e, top + height, W8_CG_FIELD, 0,
-                        sprite, sprite, sprite, sprite, sprite)
+    W8ResolutionField(Controls* owner, int left, int top, int right)
+        : W8TextControl(owner, 0xffffffff, left, top, right, top + W8_CG_FIELD_H, W8_CG_FIELD, 0, 1,
+                        1, 2, 2, 3)
     {
-        AddLayoutFlags(g_W8TextControlLayoutImageAtOrigin);
         m_textBuffer.SetLayoutMode(g_W8TextBufferAlignMiddle | g_W8TextBufferAlignCenter);
-        m_pressedTextOffset = 0;
-        UpdateTextBounds(left + 4, top + text_offset, left + 0x7a, top + text_offset + 0x16);
+        UpdateTextBounds(left + 4, top, right - 16, top + W8_CG_FIELD_H);
     }
-    /* When shown, the panel enables all its children, so a closed list
-       simply is not drawn and does not react (see g_dropdown.open). */
     virtual void Redraw(bool full_redraw) override
     {
-        if (g_dropdown.open) {
-            W8TextControl::Redraw(full_redraw);
-        }
-    }
-    virtual void OnMouseEnter(int event) override
-    {
-        if (!g_dropdown.open) {
+        if (!m_active || (!full_redraw && !m_dirty)) {
             return;
         }
-        W8TextControl::OnMouseEnter(event);
-        if (m_active && m_enabled) {
-            m_textBuffer.SetFontStateIndex(0xd);
-            Invalidate(false);
-        }
-    }
-    virtual void OnMouseLeave(int event) override
-    {
-        W8TextControl::OnMouseLeave(event);
-        if (m_active && g_dropdown.open) {
-            m_textBuffer.SetFontStateIndex(-1);
-            Invalidate(false);
-        }
+        const int left = m_pPanel->m_bounds.left + m_left;
+        const int top = m_pPanel->m_bounds.top + m_top;
+        const int right = m_pPanel->m_bounds.left + m_right;
+        const int bottom = m_pPanel->m_bounds.top + m_bottom;
+        DrawWideFrame(!m_enabled ? 3 : m_alternateTextEnabled ? 2 : 1, left, top, right);
+        ColorFillVideoSurfaceArea(FRAME_BUFFER, left + 1, top + 1, right - W8_CG_FIELD_W + 1,
+                                  bottom - 1, ListBlack());
+        m_textBuffer.RenderToTarget(0, true, FRAME_BUFFER);
+        InvalidateRegion(left, top, right, bottom, 0);
+        m_dirty = false;
     }
 };
 
+/* The open list, above the field. While it is open its region holds the mouse, as a dragged
+   scroll bar thumb does (ActivateDialogRegion): the controls under and around it get nothing,
+   and a click outside only closes it. Closed, it draws nothing and its region is empty. */
+class W8ResolutionList : public W8Widget {
+public:
+    W8ResolutionList(Controls* owner, int left, int right, int bottom);
+    virtual ~W8ResolutionList() override
+    {
+        ClearActiveRegionIfMatches(m_region);
+    }
+
+    void Open();
+    void Close();
+
+    virtual void Redraw(bool full_redraw) override;
+    virtual void OnMouseMove(int held) override;
+    virtual void OnLeftButtonDown(int event) override;
+    virtual void OnLeftButtonUp(int event) override;
+    virtual void ActivatePrimary(int event) override; /* the button is held: repeat */
+    virtual void AdjustValue(int steps) override;     /* mouse wheel */
+
+    bool m_open;
+
+private:
+    enum Part { OUTSIDE, ROWS, ARROW_UP, ARROW_DOWN, TRACK };
+
+    bool HasScrollBar() const
+    {
+        return m_row_count > m_visible;
+    }
+    int ThumbTravel() const
+    {
+        return m_visible * W8_RESOLUTION_ROW_H - 2 * W8_SCROLL_BAR_W - W8_SCROLL_THUMB_H;
+    }
+    Part PartAtCursor(int* y) const;
+    void UpdateHover();
+    void ScrollTo(int first);
+    void DragThumb();
+    void DrawRow(int row, int left, int top, int right);
+    void DrawScrollBar(int left, int top);
+
+    W8ResolutionRow m_rows[W8_RESOLUTION_ROW_MAX];
+    int m_row_count;
+    int m_visible; /* how many rows fit */
+    int m_first;   /* the topmost visible row */
+    int m_thumb;   /* the thumb's place on the track, pixels */
+    int m_hover;   /* the size under the cursor, or -1 */
+    Part m_hover_part;
+    Part m_pressed; /* where the left button went down */
+    W8TextBuffer m_text;
+};
+
+/* Esc closes the open list; without it the key would leave the options. */
+unsigned char ResolutionListRegionEvent(const InputAtom* event, W8Region* region)
+{
+    if (event->usEvent == KEY_DOWN && event->usParam == VK_ESCAPE && g_dropdown.list != 0) {
+        g_dropdown.list->Close();
+        return 1;
+    }
+    return DispatchControlRegionEvent(event, region);
+}
+
+W8ResolutionList::W8ResolutionList(Controls* owner, int left, int right, int bottom)
+    : W8Widget(owner, 0xffffffff, left, bottom, right, bottom), m_open(false), m_row_count(0),
+      m_visible(0), m_first(0), m_thumb(0), m_hover(-1), m_hover_part(OUTSIDE), m_pressed(OUTSIDE)
+{
+    UpdateRegionBounds(1, 0, 0, 0); /* empty: the right edge is left of the left one */
+    SetRegionCallback(m_region, ResolutionListRegionEvent, g_regions[m_region].callback_id);
+    m_text.SetLayoutMode(g_W8TextBufferAlignMiddle | g_W8TextBufferAlignLeft);
+}
+
+void W8ResolutionList::Open()
+{
+    DisplayDesktopSize(&g_desktop.width, &g_desktop.height);
+    m_row_count = BuildResolutionRows(m_rows);
+    const int most =
+        (m_bottom - W8_RESOLUTION_LIST_TOP - 2 * W8_RESOLUTION_FRAME) / W8_RESOLUTION_ROW_H;
+    m_visible = m_row_count < most ? m_row_count : most;
+    m_top = m_bottom - 2 * W8_RESOLUTION_FRAME - m_visible * W8_RESOLUTION_ROW_H;
+    m_hover = -1;
+    m_hover_part = OUTSIDE;
+    m_pressed = OUTSIDE;
+    int chosen = 0;
+    for (int row = 0; row < m_row_count; ++row) {
+        if (m_rows[row].size.width == g_display_width &&
+            m_rows[row].size.height == g_display_height) {
+            chosen = row;
+        }
+    }
+    ScrollTo(chosen - m_visible / 2);
+    m_open = true;
+    ActivateDialogRegion(m_region);
+    RefreshOptionsScreen();
+}
+
+void W8ResolutionList::Close()
+{
+    m_open = false;
+    ClearActiveRegionIfMatches(m_region);
+    RefreshOptionsScreen();
+}
+
+W8ResolutionList::Part W8ResolutionList::PartAtCursor(int* y) const
+{
+    POINT cursor;
+    SGPMouseGetPos(&cursor);
+    const int x = cursor.x - OptionsWidgetAnchorShift(this) - m_pPanel->m_bounds.left;
+    *y = cursor.y - m_pPanel->m_bounds.top - m_top - W8_RESOLUTION_FRAME; /* from the first row */
+    const int height = m_visible * W8_RESOLUTION_ROW_H;
+    if (x < m_left || x >= m_right || *y < 0 || *y >= height) {
+        return OUTSIDE;
+    }
+    if (!HasScrollBar() || x < m_right - 1 - W8_SCROLL_BAR_W) {
+        return ROWS;
+    }
+    return *y < W8_SCROLL_BAR_W ? ARROW_UP : *y >= height - W8_SCROLL_BAR_W ? ARROW_DOWN : TRACK;
+}
+
+void W8ResolutionList::UpdateHover()
+{
+    int y;
+    const Part part = PartAtCursor(&y);
+    int hover = -1;
+    if (part == ROWS && m_rows[m_first + y / W8_RESOLUTION_ROW_H].size.width != 0) {
+        hover = m_first + y / W8_RESOLUTION_ROW_H;
+    }
+    if (hover != m_hover || part != m_hover_part) {
+        m_hover = hover;
+        m_hover_part = part;
+        Invalidate(false);
+    }
+}
+
+void W8ResolutionList::ScrollTo(int first)
+{
+    const int last = m_row_count - m_visible;
+    m_first = first > last ? last : first;
+    if (m_first < 0) {
+        m_first = 0;
+    }
+    m_thumb = last > 0 ? m_first * ThumbTravel() / last : 0;
+    Invalidate(false);
+}
+
+/* The thumb follows the cursor, the rows follow the thumb. */
+void W8ResolutionList::DragThumb()
+{
+    int y;
+    PartAtCursor(&y);
+    const int travel = ThumbTravel();
+    if (travel <= 0) { /* under three rows: no room to drag in */
+        return;
+    }
+    int thumb = y - W8_SCROLL_BAR_W - W8_SCROLL_THUMB_H / 2;
+    thumb = thumb < 0 ? 0 : thumb > travel ? travel : thumb;
+    ScrollTo((thumb * (m_row_count - m_visible) + travel / 2) / travel);
+    m_thumb = thumb;
+}
+
+void W8ResolutionList::OnMouseMove(int held)
+{
+    if (m_pressed == TRACK && held) {
+        DragThumb();
+        return;
+    }
+    UpdateHover();
+}
+
+void W8ResolutionList::OnLeftButtonDown(int event)
+{
+    int y;
+    m_pressed = PartAtCursor(&y);
+    if (m_pressed == OUTSIDE) {
+        Close();
+    } else if (m_pressed == TRACK) {
+        DragThumb();
+    } else {
+        ActivatePrimary(event);
+    }
+}
+
+void W8ResolutionList::ActivatePrimary(int)
+{
+    int y;
+    if (m_pressed == ARROW_UP && PartAtCursor(&y) == ARROW_UP) {
+        ScrollTo(m_first - 1);
+    } else if (m_pressed == ARROW_DOWN && PartAtCursor(&y) == ARROW_DOWN) {
+        ScrollTo(m_first + 1);
+    }
+}
+
+void W8ResolutionList::OnLeftButtonUp(int)
+{
+    const Part pressed = m_pressed;
+    m_pressed = OUTSIDE;
+    UpdateHover();
+    Invalidate(false);
+    if (pressed == ROWS && m_hover >= 0) {
+        g_display_width = m_rows[m_hover].size.width;
+        g_display_height = m_rows[m_hover].size.height;
+        Close();
+        ApplyDisplaySelection();
+    }
+}
+
+void W8ResolutionList::AdjustValue(int steps)
+{
+    if (m_pressed != TRACK) {
+        ScrollTo(m_first - steps * W8_WHEEL_ROWS);
+        UpdateHover();
+    }
+}
+
+void W8ResolutionList::DrawRow(int row, int left, int top, int right)
+{
+    const W8ResolutionRow& item = m_rows[row];
+    wchar_t text[48];
+    int palette = -1; /* the font's own colour, as every label of the options */
+    if (item.size.width == 0) {
+        wcscpy(text, item.shape < W8_SCREEN_SHAPES
+                         ? kScreenShapes[item.shape].name
+                         : LocalizedOr(L"Other", L"Andere", L"Autres", L"Другие"));
+        palette = W8_FONT_PALETTE_BRONZE;
+    } else {
+        FormatSize(text, item.size.width, item.size.height);
+        if (item.size.width == g_display_width && item.size.height == g_display_height) {
+            ColorFillVideoSurfaceArea(FRAME_BUFFER, left, top, right, top + W8_RESOLUTION_ROW_H,
+                                      Get16BPPColor(FROMRGB(58, 40, 30)));
+        }
+        if (row == m_hover) {
+            palette = W8_FONT_PALETTE_OPTIONS_GREEN;
+        }
+        left += W8_RESOLUTION_INDENT;
+    }
+    const W8ControlsRect bounds = {left + 5, top, right, top + W8_RESOLUTION_ROW_H};
+    m_text.SetFontStateIndex(palette);
+    m_text.RenderString(&bounds, text, g_options_detail_font, true, FRAME_BUFFER);
+}
+
+void W8ResolutionList::DrawScrollBar(int left, int top)
+{
+    const int up = m_pressed == ARROW_UP ? 2 : m_hover_part == ARROW_UP ? 1 : 0;
+    const int down = m_pressed == ARROW_DOWN ? 10 : m_hover_part == ARROW_DOWN ? 9 : 8;
+    const int thumb = m_pressed == TRACK || m_hover_part == TRACK ? 5 : 4;
+    DrawCatalogImage(FRAME_BUFFER, W8_SCROLL_BAR, 0, up, left, top, VO_BLT_SRCTRANSPARENCY, 0);
+    DrawCatalogImage(FRAME_BUFFER, W8_SCROLL_BAR, 0, thumb, left, top + W8_SCROLL_BAR_W + m_thumb,
+                     VO_BLT_SRCTRANSPARENCY, 0);
+    DrawCatalogImage(FRAME_BUFFER, W8_SCROLL_BAR, 0, down, left,
+                     top + m_visible * W8_RESOLUTION_ROW_H - W8_SCROLL_BAR_W,
+                     VO_BLT_SRCTRANSPARENCY, 0);
+}
+
+void W8ResolutionList::Redraw(bool full_redraw)
+{
+    if (!m_open || (!full_redraw && !m_dirty)) {
+        return;
+    }
+    const int left = m_pPanel->m_bounds.left + m_left;
+    const int top = m_pPanel->m_bounds.top + m_top;
+    const int right = m_pPanel->m_bounds.left + m_right;
+    const int bottom = m_pPanel->m_bounds.top + m_bottom;
+    /* the frame of the original's lists: top piece, middle pieces, bottom piece over them */
+    DrawWideFrame(4, left, top, right);
+    for (int y = top + W8_CG_LIST_END_H; y < bottom - W8_CG_LIST_END_H; y += W8_CG_FIELD_H) {
+        DrawWideFrame(5, left, y, right);
+    }
+    DrawWideFrame(6, left, bottom - W8_CG_LIST_END_H, right);
+    const int rows_top = top + W8_RESOLUTION_FRAME;
+    ColorFillVideoSurfaceArea(FRAME_BUFFER, left + 1, rows_top, right - 1,
+                              bottom - W8_RESOLUTION_FRAME, ListBlack());
+    const int bar_left = right - 1 - W8_SCROLL_BAR_W;
+    for (int index = 0; index < m_visible; ++index) {
+        DrawRow(m_first + index, left + 1, rows_top + index * W8_RESOLUTION_ROW_H,
+                HasScrollBar() ? bar_left : right - 1);
+    }
+    if (HasScrollBar()) {
+        DrawScrollBar(bar_left, rows_top);
+    }
+    InvalidateRegion(left, top, right, bottom, 0);
+    m_dirty = false;
+}
+
 class W8DropdownListener : public W8TextControl::Listener {
 public:
-    virtual void OnPrimary(W8TextControl* control) override
+    virtual void OnPrimary(W8TextControl*) override
     {
-        if (g_display_mode_value == W8_DISPLAY_BORDERLESS) {
-            return;
-        }
-        const int current = CurrentSizeIndex();
-        if (!g_dropdown.open && control != g_dropdown.value && control != g_dropdown.increment &&
-            control != g_dropdown.decrement) {
-            return; /* click on an invisible row of a closed list */
-        }
-        if (control == g_dropdown.value) {
-            SetDropdownOpen(!g_dropdown.open);
-            RefreshOptionsScreen();
-            return;
-        }
-        if (g_dropdown.open) {
-            SetDropdownOpen(false);
-        }
-        if (control == g_dropdown.increment) {
-            /* right - larger (the list goes from largest to smallest) */
-            SelectSize(current < 0 ? NearestSizeIndex(true) : (current == 0 ? 0 : current - 1));
-            return;
-        }
-        if (control == g_dropdown.decrement) {
-            SelectSize(current < 0 ? NearestSizeIndex(false)
-                                   : (current + 1 < g_screen_size_count ? current + 1 : current));
-            return;
-        }
-        for (int index = 0; index < g_dropdown.entry_count; ++index) {
-            if (control == g_dropdown.entries[index]) {
-                control->OnMouseLeave(0);
-                SelectSize(g_entry_size_index[index]);
-                return;
-            }
+        if (g_display_mode_value != W8_DISPLAY_BORDERLESS) {
+            g_dropdown.list->Open();
         }
     }
 };
@@ -2597,8 +2842,10 @@ public:
     virtual void OnPrimary(W8TextControl* control) override
     {
         W8OptionsSelection::OnPrimary(control);
-        if (g_dropdown.open) {
-            SetDropdownOpen(false);
+        /* a window size the monitor has no mode for: full screen starts at the desktop's */
+        if (g_display_mode_value == W8_DISPLAY_FULLSCREEN &&
+            !IsMonitorMode(g_display_width, g_display_height)) {
+            DisplayDesktopSize(&g_display_width, &g_display_height);
         }
         ApplyDisplaySelection();
     }
@@ -2629,11 +2876,13 @@ bool OptionsDropdownCoversText(const W8OptionsPanel* panel, const W8TextBuffer* 
     }
     /* labels are drawn over the panel's children: while the list is open, those that
        overlap its rows are not drawn */
-    if (!g_dropdown.open) {
+    const W8ResolutionList* list = g_dropdown.list;
+    if (list == 0 || !list->m_open) {
         return false;
     }
     const W8ControlsRect& bounds = text->GetLayoutBounds();
-    if (bounds.bottom <= g_dropdown.list_top || bounds.top >= g_dropdown.list_bottom) {
+    if (bounds.bottom <= panel->m_bounds.top + list->m_top ||
+        bounds.top >= panel->m_bounds.top + list->m_bottom) {
         return false;
     }
     /* horizontally - the text itself (row width), taking canvas edges into account:
@@ -2648,8 +2897,8 @@ bool OptionsDropdownCoversText(const W8OptionsPanel* panel, const W8TextBuffer* 
     const int shift = CanvasAnchorShift(OptionsTextAnchor(text));
     left += shift;
     right += shift;
-    const int list_shift = CanvasAnchorShift(W8_ANCHOR_RIGHT);
-    return right > g_dropdown.list_left + list_shift && left < g_dropdown.list_right + list_shift;
+    const int list_shift = CanvasAnchorShift(W8_ANCHOR_RIGHT) + panel->m_bounds.left;
+    return right > list->m_left + list_shift && left < list->m_right + list_shift;
 }
 
 void W8OptionsPanel::AddDisplaySettings(void)
@@ -2675,73 +2924,21 @@ void W8OptionsPanel::AddDisplaySettings(void)
                                L"Режим экрана"),
                    3, choices, g_mode_selection = new W8DisplayModeSelection);
 
-    /* resolution: label on the left, selector "◄ [field] ►" at the right edge */
-    const int top = m_content_top;
-    W8ControlsRect bounds = {m_bounds.left + 20, m_bounds.top + top + 1, m_bounds.right,
-                             m_bounds.top + top + 23};
+    /* resolution: label on the left, the field at the right edge, its list above it */
+    const int top = m_content_top + 1;
+    W8ControlsRect bounds = {m_bounds.left + 20, m_bounds.top + top, m_bounds.right,
+                             m_bounds.top + top + 22};
     W8TextBuffer* label = new W8TextBuffer(
         &bounds,
         const_cast<wchar_t*>(LocalizedOr(L"Resolution", L"Aufl\x00f6sung", L"R\x00e9solution",
                                          L"Разрешение")),
         g_options_detail_font, g_W8TextBufferAlignTop | g_W8TextBufferAlignLeft, 4);
     m_text_buffers.Add(label);
-    const int x = W8_DROPDOWN_X;
-    g_dropdown.decrement =
-        new W8TextControl(this, 0xffffffff, x + 1, top, 0, 0, W8_CG_BUTTONS, 0, 0, 2, 1, 4, 3);
-    g_dropdown.value =
-        new W8TextControl(this, 0xffffffff, x + 0x1c, top + 1, 0, 0, W8_CG_FIELD, 0, 1, 1, 2, 2, 3);
-    g_dropdown.value->m_textBuffer.SetLayoutMode(g_W8TextBufferAlignMiddle | g_W8TextBufferAlignCenter);
-    g_dropdown.value->m_pressedTextOffset = 0;
-    g_dropdown.value->UpdateTextBounds(x + 0x1c + 4, top + 1, x + 0x1c + 0x6e, top + 1 + 0x16);
-    g_dropdown.increment =
-        new W8TextControl(this, 0xffffffff, x + 0x9f, top, 0, 0, W8_CG_BUTTONS, 0, 5, 7, 6, 9, 8);
-    W8TextControl* row[3] = {g_dropdown.decrement, g_dropdown.value, g_dropdown.increment};
-    for (int index = 0; index < 3; ++index) {
-        row[index]->m_listener = &g_dropdown_listener;
-        AnchorOptionsWidget(row[index], W8_ANCHOR_RIGHT);
-        row[index]->SetActive(true);
-    }
-
-    /* open list: above the field, the bottom row right against the field */
-    g_dropdown.entry_count = ChooseDropdownEntries();
-    const int n = g_dropdown.entry_count;
-    const int list_height = n == 1 ? 0x18 : 0x18 * 2 + (n - 2) * 0x16;
-    const int list_top = top + 1 - list_height;
-    for (int index = 0; index < n; ++index) {
-        int sprite;
-        int entry_top;
-        int height;
-        int text_offset;
-        if (index == 0) {
-            sprite = 4; /* top row with the frame */
-            entry_top = list_top;
-            height = 0x18;
-            text_offset = 2;
-        } else if (index == n - 1) {
-            sprite = 6; /* bottom one */
-            entry_top = list_top + 2 + index * 0x16;
-            height = 0x18;
-            text_offset = 0;
-        } else {
-            sprite = 5;
-            entry_top = list_top + 2 + index * 0x16;
-            height = 0x16;
-            text_offset = 0;
-        }
-        W8DropdownEntry* entry =
-            new W8DropdownEntry(this, x + 0x1c, entry_top, height, sprite, text_offset);
-        const W8ScreenSize& size = g_screen_sizes[g_entry_size_index[index]];
-        FormatSize(g_entry_texts[index], size.width, size.height);
-        entry->m_textBuffer.SetText(g_entry_texts[index], g_options_detail_font);
-        entry->m_listener = &g_dropdown_listener;
-        AnchorOptionsWidget(entry, W8_ANCHOR_RIGHT);
-        g_dropdown.entries[index] = entry;
-    }
-    g_dropdown.list_top = m_bounds.top + list_top;
-    g_dropdown.list_bottom = m_bounds.top + top + 1;
-    g_dropdown.list_left = m_bounds.left + x + 0x1c;
-    g_dropdown.list_right = m_bounds.left + x + 0x1c + 0x7e;
-    SetDropdownOpen(false);
+    g_dropdown.value = new W8ResolutionField(this, W8_RESOLUTION_LEFT, top, W8_RESOLUTION_RIGHT);
+    g_dropdown.value->m_listener = &g_dropdown_listener;
+    AnchorOptionsWidget(g_dropdown.value, W8_ANCHOR_RIGHT);
+    g_dropdown.list = new W8ResolutionList(this, W8_RESOLUTION_LEFT, W8_RESOLUTION_RIGHT, top);
+    AnchorOptionsWidget(g_dropdown.list, W8_ANCHOR_RIGHT);
     UpdateDropdown();
     m_content_top += 30;
 
