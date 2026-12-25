@@ -2,7 +2,7 @@
 
    The idea is "a window inside a wide surface":
    - the whole game still thinks in 640x480 coordinates ("game" coordinates);
-   - the 2D surface (DirectDraw + the texture used for rendering) is W = 640/768/856 wide;
+   - the 2D surface (DirectDraw + the texture used for rendering) is W = 640 .. 1704 wide;
    - the 640x480 game window is drawn centered, offset by ox = (W - 640) / 2;
    - the side bars are black (or show the 3D world if the game does not cover it).
 
@@ -10,7 +10,8 @@
    With W = 640, ox = 0 and everything works as in the original.
 
    Settings: wiz8wide.ini next to the exe, section [Canvas]:
-     Width=auto|640|768|856   (auto: from the screen aspect ratio in 3DVideo.CFG)
+     Width=auto|<pixels>      (auto: from the screen aspect ratio in 3DVideo.CFG:
+                               3:2 720, 16:10 768, 16:9 856, 21:9 1144, 32:9 1704)
      HorPlus=1                (wider 3D view across the full canvas width)
      MouseScale=1|0           (convert screen pixels to canvas pixels;
                                default 1 when W > 640 and 0 when W = 640)
@@ -23,11 +24,12 @@
 enum {
     W8_GAME_W = 640,          /* width of game coordinates (never changes) */
     W8_GAME_H = 480,          /* height of both the game and the canvas */
-    W8_CANVAS_MAX_W = 856,    /* widest supported width */
+    W8_CANVAS_MAX_W = 1704,   /* widest supported width: 32:9 */
+    W8_WINDOW_MAX_W = 856,    /* interface windows (options, journal, map) stop at 16:9 */
     W8_DIRTY_CELL = 8,        /* grid of 8x8-pixel "dirty" cells */
-    W8_CANVAS_MAX_COLS = W8_CANVAS_MAX_W / W8_DIRTY_CELL, /* 107 */
+    W8_CANVAS_MAX_COLS = W8_CANVAS_MAX_W / W8_DIRTY_CELL, /* 213 */
     W8_CANVAS_ROWS = W8_GAME_H / W8_DIRTY_CELL,           /* 60 */
-    W8_CANVAS_MAX_CELLS = W8_CANVAS_MAX_COLS * W8_CANVAS_ROWS /* 6420 */
+    W8_CANVAS_MAX_CELLS = W8_CANVAS_MAX_COLS * W8_CANVAS_ROWS /* 12780 */
 };
 
 /* Current canvas. Before CanvasInitialize() - the original's values (640, 0). */
@@ -108,8 +110,9 @@ bool VideoApplyDisplaySettings(void);
 bool DisplaySingleTexture2DEnabled(void);
 
 /* Wide map (wiz8wide.ini [Canvas] WideAutomap=1, default 1): when
-   W > 640 the automap field is stretched across the full canvas width, buttons at
-   the right edge (AutomapScreen.cpp). 0 - a 640 map centered, stone wings on the sides. */
+   W > 640 the automap screen takes the canvas width, at most that of 16:9 (W8_WINDOW_MAX_W),
+   with more of the map in view (AutomapScreen.cpp). 0 - a 640 map centered. Beside a map
+   narrower than the canvas: stone wings. */
 bool CanvasWideAutomapEnabled(void);
 
 /* Wide UI windows (wiz8wide.ini [Canvas] WideWindows=1, default
@@ -266,7 +269,10 @@ void CanvasScreenToGame(int screen_x, int screen_y, int* game_x, int* game_y, bo
    i.e. the whole canvas. Each HUD element knows its "anchor":
      CENTER - as before, centered (shift 0);
      LEFT   - pinned to the left canvas edge  (shift -ox);
-     RIGHT  - pinned to the right canvas edge (shift +ox).
+     RIGHT  - pinned to the right canvas edge (shift +ox);
+     HUD_LEFT, HUD_RIGHT - the ends of the bottom panel's middle part, which stops at the
+              16:9 width (CanvasHudOx): the same as LEFT / RIGHT up to 16:9, on a wider
+              canvas the gaps to the edges are closed with carved stone (DrawHudGaps).
    The element's coordinates in the code do NOT change (they are still 640-based):
    - drawing: while the element is drawn, the "window origin" on the canvas is shifted
      (CanvasDrawScope) - everything drawn via LockPrimarySurface,
@@ -280,14 +286,30 @@ void CanvasScreenToGame(int screen_x, int screen_y, int* game_x, int* game_y, bo
 enum W8LayoutAnchor {
     W8_ANCHOR_CENTER = 0, /* default: everything unmarked behaves as before */
     W8_ANCHOR_LEFT = 1,
-    W8_ANCHOR_RIGHT = 2
+    W8_ANCHOR_RIGHT = 2,
+    W8_ANCHOR_HUD_LEFT = 3,
+    W8_ANCHOR_HUD_RIGHT = 4
 };
 
 /* Turn layout A on/off (entering/leaving the main screen). Turns on
    only when ox > 0. Turning off fills the surface side bars with zeros and
    marks the whole canvas dirty so the next screen does not see HUD leftovers. */
-void CanvasSetWideLayout(bool active);
+void CanvasSetWideLayout(bool active, int max_width = W8_CANVAS_MAX_W);
 bool CanvasWideLayoutActive(void);
+
+/* The layout's own width: the main screen takes the whole canvas, interface windows
+   (options, saves, journal, map) pass W8_WINDOW_MAX_W and stay centered at that width
+   on a wider canvas, with stone wings beside them (wide_art.h). LayoutOx: how far the
+   layout reaches beyond the 640 window on each side (0 while it is off); LayoutLeft: the
+   canvas x of its left edge (0 when it takes the whole canvas). */
+int CanvasLayoutOx(void);
+int CanvasLayoutLeft(void);
+
+/* How far the stretched parts (message log, turn bar, caption, bottom-panel subscreens)
+   reach beyond the 640 window on each side: LayoutOx, at most that of W8_WINDOW_MAX_W;
+   HudLeft: the canvas x where they start. */
+int CanvasHudOx(void);
+int CanvasHudLeft(void);
 
 /* Fill both side bars of the 2D surface with zeros (x < ox and x >= ox + 640),
    surface memory only; reaches the texture after InvalidateCanvas /
@@ -302,7 +324,7 @@ void CanvasClearSideBars(void);
 void CanvasNoteSideBarsCleared(void);
 unsigned int CanvasSideBarsClearCount(void);
 
-/* Game x shift for an anchor: 0 / -ox / +ox (0 while the layout is off). */
+/* Game x shift for an anchor: 0, -/+LayoutOx, -/+HudOx (0 while the layout is off). */
 int CanvasAnchorShift(int anchor);
 
 /* Where on the canvas game x = 0 currently is for 2D drawing (ox by default). */

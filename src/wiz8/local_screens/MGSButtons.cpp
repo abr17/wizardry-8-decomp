@@ -541,10 +541,10 @@ unsigned char CreateRoofButtons(void)
 // FUNCTION: WIZ8 0x00598060
 void RedrawRoofButtons(void)
 {
-    /* Wide canvas layout A: main_roof is 640 wide; stretched over the whole
-       canvas by repeating its middle 40 px (left end with the view buttons
-       at the left edge, right end with the spell-icon strip at the right). */
-    DrawCatalogImageWide(0x85, 0, 0, 0, 0, 0x280, 300, 340, false);
+    /* Wide canvas layout A: main_roof is 640 wide; stretched over the canvas
+       (left end with the view buttons at the left edge, right end with the
+       spell-icon strip at the right, the turn bar in the middle). */
+    DrawMainGameRoof();
     for (int index = 0; index < 3; ++index) {
         g_roof_buttons[index]->m_dirty = true;
     }
@@ -1158,6 +1158,7 @@ void RedrawSubMenuButtons(void)
                                       VO_BLT_SRCTRANSPARENCY, 0);
     }
     DrawCatalogImageWide(0x7e, 0, 6, 0x157, 0x1c2, 0xb9, 0x54, 0x64, true); /* caption, wide */
+    DrawHudGaps(W8_HUD_GAP_BOTTOM);
     if (g_status.buffers.XChar[g_status.selected_character].fOccupied) {
         DrawSubMenuCharacterAction();
     }

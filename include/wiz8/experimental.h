@@ -97,7 +97,7 @@ void ExperimentalSetRestoreSkies(bool enabled);
 const char* ExperimentalInstallRestoreSkies(void);
 
 /* Animated main menu (MenuAnimation.cpp). The video is Data\WIDE\MENU_ANIM.AVI: 16-bit ZMBV
-   (lossless RGB 5:6:5, AVI), 856x480, looped; narrower canvases show its centre.
+   (lossless RGB 5:6:5, AVI), 1706x480, looped; a narrower canvas shows its centre.
    Start: on menu entry, before the background is drawn; true - the animation runs.
    Stop: on menu leave (frees everything, remembers where it was).
    Tick: once per game loop pass while the main menu is the current screen; advances by

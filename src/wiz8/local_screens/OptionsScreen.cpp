@@ -131,7 +131,7 @@ enum {
 
 static int OptionsSaveRowStretch(void)
 {
-    return CanvasWideLayoutActive() ? 2 * g_canvas_ox : 0;
+    return 2 * CanvasLayoutOx();
 }
 
 // GLOBAL: WIZ8 0x0069c1c8
@@ -739,12 +739,12 @@ void W8OptionsSaveRow::Redraw(bool full_redraw)
              m_save->timestamp.wMonth, m_save->timestamp.wDay, m_save->timestamp.wHour,
              m_save->timestamp.wMinute);
 
-    /* Mod: in a stretched row the texts are drawn from the right canvas edge (window
-       origin 2*ox) with x smaller by the stretch - on screen they stay in the same place, while clipping
-       at x + 0x156 (as in retail) falls on the end of the stretched row rather than on
-       canvas 640. Without stretching - as in retail. */
+    /* Mod: in a stretched row the texts are drawn from the right edge of the layout (window
+       origin of the RIGHT anchor) with x smaller by the stretch - on screen they stay in the
+       same place, while clipping at x + 0x156 (as in retail) falls on the end of the stretched
+       row rather than on canvas 640. Without stretching - as in retail. */
     const int stretch = OptionsSaveRowStretch();
-    CanvasOriginScope text_scope(stretch != 0 ? 2 * g_canvas_ox : CanvasDrawOrigin());
+    CanvasOriginScope text_scope(stretch != 0 ? CanvasLayoutLeft() + stretch : CanvasDrawOrigin());
     /* Retail 0x5a78eb: the row texts are clipped at x + 0x156. */
     SetFontDestBuffer(FRAME_BUFFER, 0, 0, x + 0x156, 0x1e0, 0);
     SetFont(g_wiz_text_font_secondary);
@@ -1831,7 +1831,7 @@ void W8OptionsScreen::Redraw()
         ClearPrimarySurface();
         /* Mod (wide canvas): the clear wiped the stone wings in the side bars as well. Paint
            them again before this frame is shown; without it their inner edge is black for
-           one frame (no effect while the wide window layout is on: no wings then). */
+           one frame (no effect while the window layout covers the whole canvas). */
         UpdateWideSideWings(W8_SCREEN_OPTIONS);
         ClearSurfaceRect(0, 0, 640, 480);
         if (CanvasWideLayoutActive()) {
@@ -3080,9 +3080,9 @@ unsigned char OptionsScreenEnter()
     SetPrimarySurfaceTextureHint2Enabled(false);
     MSYS_Init();
     ResetRegions();
-    /* Mod (wide windows): the options window covers the whole canvas (see canvas.h). */
+    /* Mod (wide windows): the options window covers the canvas, up to 16:9 (see canvas.h). */
     if (g_canvas_ox > 0 && CanvasWideWindowsEnabled()) {
-        CanvasSetWideLayout(true);
+        CanvasSetWideLayout(true, W8_WINDOW_MAX_W);
     }
     UpdateHeldItemCursor();
     SetFontObjectPalette16BPP(g_wiz_text_font_secondary, g_wiz_text_font_secondary_palette);

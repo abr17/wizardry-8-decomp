@@ -269,14 +269,18 @@ void DispatchMGSCommand(W8MGSCommand command)
             if (gXStatus.fCombatMode) {
                 ToggleCombatMode();
                 if (!gXStatus.fCombatMode) {
-                    InvalidateRegion(MainGameWideLeft(0xa8), 0x16e, MainGameWideRight(0x1c4), 0x1ba, 0); /* layout A: wide log */
+                    /* layout A: wide log */
+                    InvalidateRegion(MainGameHudLeft(0xa8), 0x16e, MainGameHudRight(0x1c4), 0x1ba,
+                                     0);
                     return;
                 }
             }
             ClearRecordModeValue();
             ShowMainGameNoticeLine(gppStringList[0x779], OnLeaveGameConfirmClosed, true, true);
         }
-        InvalidateRegion(MainGameWideLeft(0xa8), 0x16e, MainGameWideRight(0x1c4), 0x1ba, 0); /* layout A: wide log */
+        /* layout A: wide log */
+        InvalidateRegion(MainGameHudLeft(0xa8), 0x16e, MainGameHudRight(0x1c4), 0x1ba,
+                         0);
         break;
     case W8_MGS_COMMAND_QUIT_GAME:
         ShowMainGameNoticeLine(gppStringList[0x832], OnQuitGameDialogClosed, true, true);

@@ -6,8 +6,10 @@
    the same path with _<W> appended to the name, where W is the canvas width:
        Data\Level Load\Arnika.sti  ->  Data\Level Load\Arnika_768.sti
    The pair is a 16-bit STI of exactly W x 480, stored as a separate file next to
-   the original (or in an SLF). If the canvas is wider than 640 and the pair exists, it is
-   drawn instead of the original - over the whole canvas, all W columns. No pair or W = 640 -
+   the original (or in an SLF). The main art is drawn once, 1708 wide, and its middle columns
+   serve every canvas; without the 1708 file the canvas's own or the next wider one is used
+   (720, 768, 856, 1144). If the canvas is wider than 640 and the pair exists, it is drawn
+   instead of the original - over the whole canvas, all W columns. No pair or W = 640 -
    everything as before.
 
    The image is read once (by the game's own STI loader, with the same color conversion
@@ -21,6 +23,9 @@
    SGP surface format (RGB 5:5:5 + alpha bit). 0 - canvas is 640 or there is no pair.
    The pointer lives until the next call into this module. */
 const unsigned short* FindWideFullscreenArt(const char* path);
+
+/* The same for the marble of the side wings beside a 640 window (UpdateWideSideWings). */
+const unsigned short* FindWideWingsArt(void);
 
 /* Draw the wide pair over the whole canvas (bypassing the 640 window and SGP clipping) and
    mark the side bars for re-upload; the center (640 window) is marked by the caller,
@@ -49,10 +54,14 @@ bool WideFullscreenArtOnCanvas(void);
    map, options and saves, journal)
    the side bars are covered with marble instead of black, from the pair
    Data\Wide\WideFrame_<W>.sti (16 bit, W x 480; only the bars x < ox and
-   x >= ox + 640 are used). Called from GameLoop every frame before the screen's frame: draws
-   if the screen is in the list, layout A is off, there is no wide background and the wings
-   are not there yet or were wiped (CanvasSideBarsClearCount). No file or
-   W = 640 - nothing. ReleaseWideFullscreenArt removes them on a screen change. */
+   x >= ox + 640 are used). Options, saves and the journal stop at 16:9: beside them, on a
+   canvas wider than 856, the pair is Data\Wide\WideFrame856_<W>.sti. The 1144 and 1704 files
+   have a stone relief in the middle of each wing; another canvas wider than 856 gets the
+   plain marble of the 1708 file, so no relief is ever cut. Called from GameLoop every frame
+   before the screen's frame: draws if the screen is in the list, it leaves bars at the sides,
+   there is no wide background and the wings are not there yet or were wiped
+   (CanvasSideBarsClearCount). No file or W = 640 - nothing. ReleaseWideFullscreenArt removes
+   them on a screen change. */
 void UpdateWideSideWings(int screen);
 
 /* The wings darken together with the screen. The character screen darkens its whole 640
@@ -79,7 +88,17 @@ bool DrawWideMarbleGap(int left, int top, int right, int bottom, int brightness,
    rectangle [src_left, src_left + width) x [src_top, src_top + height) to the canvas
    point (dst_left, dst_top), bypassing the 640 window and clipping. For prepared art where
    one W x 480 image holds several pieces (slots of the lockpick panel, 2026-10-16).
+   art_width: the width of the image, i.e. which file of the pair: <name>_<art_width>.sti.
    false - no pair. */
+bool DrawWideArtPiece(const char* path, int art_width, int src_left, int src_top, int width,
+                      int height, int dst_left, int dst_top);
+
+/* Carved stone from Data\Wide\HudGaps_<W>.sti (wiz8-widescreen scripts/art/hud_gaps.py): it
+   closes the gaps between the edge parts of the main screen's HUD and its middle on a canvas
+   wider than 16:9. The rectangle [src_left, src_left + width) x [top, top + height) of the
+   W x 480 image goes to the canvas point (dst_left, top). false - no file. */
+bool DrawWideHudGap(int src_left, int top, int width, int height, int dst_left);
+
 /* A stretched catalog image without seams (2026-10-16, the owner saw the seams
    of repeated slices at turned-up brightness). Prepared art
    Data\Wide\Stretch\S<object hex>_<frame>_<image>_<W>.sti (wiz8-widescreen scripts/art/stretch_quilt.py):
@@ -92,8 +111,6 @@ bool DrawWideMarbleGap(int left, int top, int right, int bottom, int brightness,
 bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, int width,
                           int cut_left, int cut_right, int clip_left, int clip_top,
                           int clip_right, int clip_bottom);
-bool DrawWideArtPiece(const char* path, int src_left, int src_top, int width, int height,
-                      int dst_left, int dst_top);
 
 /* For full-screen render overlays (the camp image is not a drawing in the 2D window,
    but a separate full-screen layer): a copy of the wide pair, W x 480 in the

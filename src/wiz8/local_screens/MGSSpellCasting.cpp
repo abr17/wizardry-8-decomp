@@ -316,9 +316,9 @@ unsigned char OpenSpellCastingView(int party_slot)
     ResetEditorStatusLine(-1);
     g_level_block->text_box_visible = false;
     /* Original: (0xea, 0x16e) - (0x18c, 0x1ba). Layout A: the spell list is
-       wider by ox on each side (the stretched middle of the subscreen); the lines
+       wider by CanvasHudOx on each side (the stretched middle of the subscreen); the lines
        "(target) name" and the cost on the right spread further apart. */
-    SetTextBoxRegionBounds(MainGameWideLeft(0xea), 0x16e, MainGameWideRight(0x18c), 0x1ba);
+    SetTextBoxRegionBounds(MainGameHudLeft(0xea), 0x16e, MainGameHudRight(0x18c), 0x1ba);
     gpSCSV->iSpellRealm = W8_SPELL_REALM_NONE;
     SelectSpellCastingPartySlot(party_slot);
     gpSCSV->selected_spell_index = -1;

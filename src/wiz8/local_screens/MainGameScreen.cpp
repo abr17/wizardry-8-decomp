@@ -1422,11 +1422,24 @@ void W8MainGameTextKeyHandler::Redraw(bool full_redraw)
     top = m_pPanel->m_bounds.top + m_top;
     /* Layout A: the trap list stretches together with the list field of the device
        panel (+2*ox to the right, see W8MainGameScreen::W8MainGameScreen). Outside
-       the layout - 0, as in the original. The 420 px background texture is enough. */
+       the layout - 0, as in the original. */
     right = m_pPanel->m_bounds.left + m_right + SubscreenPanelStretch(m_pPanel);
     bottom = m_pPanel->m_bounds.top + m_bottom;
     InvalidateRegion(left, top, right, bottom, 0);
-    BlitCatalogSurfaceRectTo16BPP(FRAME_BUFFER, left, top, right, bottom, 0x1b6, 0, 0);
+    /* The background texture (Main Interface\basic_fill_texture.pcx) is 420 px wide and the blit
+       does not clip to it: enough up to 16:9 (one piece, as in the original), a wider list goes
+       on with pieces of it. The pattern repeats every 97 px, so after column 419 comes column
+       420 - 3 * 97; the texture's dark left edge is shown only once. */
+    const int fill_width = 420;
+    const int fill_again = fill_width - 3 * 97;
+    int source_x = 0;
+    for (int x = left; x < right;) {
+        const int piece_end = x + fill_width - source_x;
+        const int end = piece_end < right ? piece_end : right;
+        BlitCatalogSurfaceRectTo16BPP(FRAME_BUFFER, x, top, end, bottom, 0x1b6, source_x, 0);
+        x = end;
+        source_x = fill_again;
+    }
     SetFont(g_wiz_text_font_secondary);
     last = m_first_visible_line + m_visible_lines;
     left += 2;
@@ -1979,7 +1992,7 @@ W8MainGameScreen::W8MainGameScreen(Trigger* owner)
     PlaceSubscreenPanel(m_status_panel, W8_SUBSCREEN_LEFT);
     PlaceSubscreenPanel(m_text_panel, W8_SUBSCREEN_STRETCH);
     PlaceSubscreenPanel(m_action_panel, W8_SUBSCREEN_RIGHT);
-    m_text_panel->m_key_handler->m_range.SetLayoutAnchor(W8_ANCHOR_RIGHT);
+    m_text_panel->m_key_handler->m_range.SetLayoutAnchor(W8_ANCHOR_HUD_RIGHT);
     StretchWidgetRegion(m_text_panel->m_key_handler);
     m_action_panel->EnableRegionSet(true);
     m_action_panel->SetEnabled(true);
@@ -3749,6 +3762,15 @@ void ApplyMainGameRedrawFlags(void)
            trap) fill the whole wide panel themselves (PlaceSubscreenPanel),
            so nothing is wiped beside them any more. */
     }
+    /* On a canvas wider than 16:9 stone closes the gaps between a sub-screen and the side
+       strips. The lock and the trap ask only for the bottom line when they open; the layout
+       comes along only if the radar, the log or the formation board was up. */
+    if ((g_level_block->redraw_flags &
+         (W8_MAIN_REDRAW_LAYOUT | W8_MAIN_REDRAW_SUBMENU_BUTTONS)) != 0 &&
+        (gXStatus.fSpellCastMode || gXStatus.fItemSelectMode || gXStatus.fLockInteractMode ||
+         gXStatus.fTrapInteractMode || (gXStatus.fNpcDialogueMode && !CanOpenNpcDialogue()))) {
+        DrawHudGaps(W8_HUD_GAP_SUBSCREEN);
+    }
     if (gXStatus.fSpellCastMode) {
         if ((g_level_block->redraw_flags & W8_MAIN_REDRAW_TEXT_BOX) != 0) {
             InvalidateSpellCastingDescription();
@@ -3809,6 +3831,7 @@ void ApplyMainGameRedrawFlags(void)
                the slice [152, 249) tiles without the vertical "accordion"
                bars a 16 px middle slice gave (wiz8-widescreen scripts/art/find_slice.py). */
             DrawCatalogImageWide(0x87, 0, 0, 0x80, 0x166, 0x180, 152, 249, true);
+            DrawHudGaps(W8_HUD_GAP_LOG);
             /* Retail 0x563713 reads g_status.text_line_cursor (word at 0x686905),
                not GetTextBoxMode(). */
             text_buffer = g_status.text_line_cursor;
@@ -3822,7 +3845,7 @@ void ApplyMainGameRedrawFlags(void)
             }
             {
                 /* Layout A: the channel tabs belong to the log's left end. */
-                CanvasDrawScope left_scope(W8_ANCHOR_LEFT);
+                CanvasDrawScope left_scope(W8_ANCHOR_HUD_LEFT);
                 DrawCatalogImageAndInvalidate(FRAME_BUFFER, 0x88, 0, text_box_variant, 0x8a,
                                               0x168, VO_BLT_SRCTRANSPARENCY, 0);
             }
@@ -5023,7 +5046,7 @@ static void InvalidateMainGameRectForLayout(unsigned int index, int left, int to
         break;
     case PLACE_BOTH: {
         InvalidateRegion(left, top, right, bottom, 1);
-        CanvasDrawScope scope(W8_ANCHOR_RIGHT);
+        CanvasDrawScope scope(W8_ANCHOR_HUD_RIGHT);
         InvalidateRegion(left, top, right, bottom, 1);
         break;
     }

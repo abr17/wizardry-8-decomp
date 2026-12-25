@@ -22,10 +22,25 @@ extern void InvalidateCanvasSideBars(unsigned int flags);
 
 namespace {
 
+/* Widths the prepared files come in, narrow to wide. A file wider than the canvas gives its
+   middle columns. */
+const int kWidestArt = 1708;
+const int kArtWidths[] = {720, 768, 856, 1144, kWidestArt};
+
+/* Which files may serve a canvas (WideArtFileWidth). */
+enum WideArtKind {
+    ART_PICTURE, /* a full-screen picture: the widest one, the main art, serves every canvas;
+                    without it the canvas's own or the next wider one */
+    ART_WINGS,   /* the wings' marble: the canvas's own file. The 21:9 and 32:9 ones have a stone
+                    relief in the middle of each wing, and a cut could go through it: other
+                    canvases wider than 16:9 use the widest file, which is plain marble */
+    ART_PIECES   /* pieces at fixed places: only the canvas's own file */
+};
+
 enum {
     WIDE_ART_PATH = 96,     /* an original path from the catalog is shorter than 0x30 */
     WIDE_ART_ENTRIES = 64,  /* how many different paths we remember */
-    WIDE_ART_DECODED = 16   /* how many images we keep in memory (~0.8 MB each);
+    WIDE_ART_DECODED = 16   /* how many images we keep in memory (0.7 to 1.6 MB each);
                                with stretched panels (2026-10-16) there are ~10 on screen */
 };
 
@@ -33,8 +48,10 @@ enum {
    is also a value, so the file is not searched for again. */
 struct WideArtEntry {
     char path[WIDE_ART_PATH]; /* original path; empty - the entry is free */
+    int width;                /* what the pixels were asked for with; other values - read again */
+    WideArtKind kind;
     int state;                /* 0 - not searched yet, 1 - pair exists, -1 - none/unsuitable */
-    unsigned short* pixels;   /* W x 480 or 0 (unloaded to save memory - will be read again) */
+    unsigned short* pixels;   /* width x 480 or 0 (unloaded to save memory - will be read again) */
     unsigned int last_use;    /* for evicting the least recently used */
 };
 
@@ -46,7 +63,14 @@ unsigned short* s_overlay;  /* BuildWideFullscreenOverlay buffer (W x 480, perma
 /* Stone wings: the "original" path from which the pair name is built
    (Data\Wide\WideFrame_768.sti). WideFrame.sti itself does not exist in the game. */
 const char WINGS_PATH[] = "Data\\Wide\\WideFrame.sti";
+/* The same beside an interface window that stops at 16:9 on a wider canvas (CanvasLayoutLeft):
+   the groove and the bevel are at the edges of the 856 window. */
+const char WINDOW_WINGS_PATH[] = "Data\\Wide\\WideFrame856.sti";
+/* Carved stone between the edge parts of the main screen's HUD and its middle, which stops at
+   16:9 (DrawWideHudGap). Every piece lies at its own place on the canvas. */
+const char HUD_GAPS_PATH[] = "Data\\Wide\\HudGaps.sti";
 bool s_wings_on;                 /* the wings are currently in the side bars */
+int s_wings_bar;                 /* how wide each painted bar is */
 unsigned int s_wings_clear_count; /* CanvasSideBarsClearCount() at the time of drawing */
 bool s_wings_shaded; /* the wings in the bars are darkened (UpdateWideSideWingsShade) */
 
@@ -68,7 +92,7 @@ bool ScreenWantsWings(int screen)
 }
 
 /* "Data\\Level Load\\Arnika.sti" -> "Data\\Level Load\\Arnika_768.sti". */
-bool MakeWidePath(const char* path, char* out, size_t size)
+bool MakeWidePath(const char* path, int width, char* out, size_t size)
 {
     const char* dot = strrchr(path, '.');
     const char* slash = strrchr(path, '\\');
@@ -76,25 +100,20 @@ bool MakeWidePath(const char* path, char* out, size_t size)
         return false;
     }
     int written = _snprintf(out, size, "%.*s_%d%s", static_cast<int>(dot - path), path,
-                            g_canvas_w, dot);
+                            width, dot);
     return written > 0 && static_cast<size_t>(written) < size;
 }
 
 /* Read the pair with the game's own STI loader: it converts the file's 16-bit pixels
    (RGB 5:6:5) to the screen format exactly as for the original
-   surfaces (black stays 0, the rest 5:5:5 + alpha bit). */
-unsigned short* LoadWideArt(const char* wide_path)
+   surfaces (black stays 0, the rest 5:5:5 + alpha bit). The file is file_w wide;
+   the middle `width` columns of it are kept. */
+unsigned short* LoadWideArtFile(const char* wide_path, int file_w, int width)
 {
     char text[200];
     SGPFILENAME name;
     _snprintf(name, sizeof(name), "%s", wide_path);
     name[sizeof(name) - 1] = '\0';
-    if (!FileExists(name)) {
-        _snprintf(text, sizeof(text), "[WideArt] %s: no file, original 640x480 is used", name);
-        text[sizeof(text) - 1] = '\0';
-        CanvasLogLine(text);
-        return 0;
-    }
     HIMAGE image = CreateImage(name, IMAGE_ALLIMAGEDATA);
     if (image == 0) {
         _snprintf(text, sizeof(text), "[WideArt] %s: cannot read the STI", name);
@@ -103,22 +122,69 @@ unsigned short* LoadWideArt(const char* wide_path)
         return 0;
     }
     unsigned short* pixels = 0;
-    if (image->ubBitDepth == 16 && image->usWidth == g_canvas_w && image->usHeight == W8_GAME_H &&
+    if (image->ubBitDepth == 16 && image->usWidth == file_w && image->usHeight == W8_GAME_H &&
         (image->fFlags & IMAGE_BITMAPDATA) != 0 && (image->fFlags & IMAGE_COMPRESSED) == 0 &&
         image->p16BPPData != 0) {
-        size_t count = static_cast<size_t>(g_canvas_w) * W8_GAME_H;
-        pixels = new unsigned short[count];
-        memcpy(pixels, image->p16BPPData, count * sizeof(unsigned short));
-        _snprintf(text, sizeof(text), "[WideArt] %s: loaded %dx%d", name, g_canvas_w, W8_GAME_H);
+        const size_t row_bytes = static_cast<size_t>(width) * sizeof(unsigned short);
+        const unsigned short* source = image->p16BPPData + (file_w - width) / 2;
+        pixels = new unsigned short[static_cast<size_t>(width) * W8_GAME_H];
+        for (int y = 0; y < W8_GAME_H; ++y) {
+            memcpy(pixels + static_cast<size_t>(y) * width,
+                   source + static_cast<size_t>(y) * file_w, row_bytes);
+        }
+        _snprintf(text, sizeof(text), "[WideArt] %s: loaded, %d of %d columns", name, width,
+                  file_w);
     } else {
         _snprintf(text, sizeof(text),
                   "[WideArt] %s: ignored, need 16-bit %dx%d, file is %d-bit %dx%d", name,
-                  g_canvas_w, W8_GAME_H, image->ubBitDepth, image->usWidth, image->usHeight);
+                  file_w, W8_GAME_H, image->ubBitDepth, image->usWidth, image->usHeight);
     }
     text[sizeof(text) - 1] = '\0';
     CanvasLogLine(text);
     DestroyImage(image);
     return pixels;
+}
+
+/* The width of the file to try at this step (0, 1, 2...) for a canvas; 0 - no more. */
+int WideArtFileWidth(WideArtKind kind, int width, int step)
+{
+    if (kind == ART_PICTURE && width < kWidestArt && step-- == 0) {
+        return kWidestArt;
+    }
+    if (step-- == 0) {
+        return width;
+    }
+    const int count = static_cast<int>(sizeof(kArtWidths) / sizeof(kArtWidths[0]));
+    for (int index = 0; kind != ART_PIECES && index < count; ++index) {
+        const bool fits = kind != ART_WINGS || width <= W8_WINDOW_MAX_W ||
+                          kArtWidths[index] == kWidestArt;
+        if (kArtWidths[index] > width && fits && step-- == 0) {
+            return kArtWidths[index];
+        }
+    }
+    return 0;
+}
+
+/* Find and read the pair `width` columns wide. */
+unsigned short* LoadWideArt(const char* path, int width, WideArtKind kind)
+{
+    char text[200];
+    SGPFILENAME name;
+    int file_w;
+    for (int step = 0; (file_w = WideArtFileWidth(kind, width, step)) != 0; ++step) {
+        if (!MakeWidePath(path, file_w, name, sizeof(name)) || !FileExists(name)) {
+            continue;
+        }
+        unsigned short* pixels = LoadWideArtFile(name, file_w, width);
+        if (pixels != 0) {
+            return pixels;
+        }
+    }
+    _snprintf(text, sizeof(text), "[WideArt] %s: no file for width %d, the original is used", path,
+              width);
+    text[sizeof(text) - 1] = '\0';
+    CanvasLogLine(text);
+    return 0;
 }
 
 /* Free the pixels of the least recently used image if there are already too many
@@ -171,26 +237,42 @@ WideArtEntry* FindEntry(const char* path)
     return entry;
 }
 
-} // namespace
-
-const unsigned short* FindWideFullscreenArt(const char* path)
+/* The pair of `path`, `width` x 480. */
+const unsigned short* FindWideArt(const char* path, int width, WideArtKind kind)
 {
     if (g_canvas_ox <= 0 || path == 0 || strlen(path) >= WIDE_ART_PATH) {
         return 0;
     }
     WideArtEntry* entry = FindEntry(path);
     entry->last_use = ++s_use_clock;
+    if (entry->width != width || entry->kind != kind) {
+        delete[] entry->pixels;
+        entry->pixels = 0;
+        entry->state = 0;
+        entry->width = width;
+        entry->kind = kind;
+    }
     if (entry->state < 0) {
         return 0;
     }
     if (entry->pixels == 0) {
-        char wide_path[WIDE_ART_PATH + 16];
-        entry->pixels = MakeWidePath(path, wide_path, sizeof(wide_path)) ? LoadWideArt(wide_path)
-                                                                          : 0;
+        entry->pixels = LoadWideArt(path, width, kind);
         entry->state = entry->pixels != 0 ? 1 : -1;
         TrimDecoded(entry);
     }
     return entry->pixels;
+}
+
+} // namespace
+
+const unsigned short* FindWideFullscreenArt(const char* path)
+{
+    return FindWideArt(path, g_canvas_w, ART_PICTURE);
+}
+
+const unsigned short* FindWideWingsArt(void)
+{
+    return FindWideArt(WINGS_PATH, g_canvas_w, ART_WINGS);
 }
 
 bool DrawWideFullscreenArt(const char* path)
@@ -273,10 +355,19 @@ void ReleaseWideFullscreenArt(void)
 
 namespace {
 
+/* How wide the bar on each side of the current interface window is. */
+int WideSideBar()
+{
+    return CanvasWideLayoutActive() ? CanvasLayoutLeft() : g_canvas_ox;
+}
+
 /* Copy the wings image into both side bars, as it is in the file (not darkened). */
 void PaintWideSideWings()
 {
-    const unsigned short* pixels = FindWideFullscreenArt(WINGS_PATH);
+    const int bar = WideSideBar();
+    const unsigned short* pixels =
+        CanvasWideLayoutActive() ? FindWideArt(WINDOW_WINGS_PATH, g_canvas_w, ART_WINGS)
+                                 : FindWideWingsArt();
     if (pixels == 0) {
         return; /* no wings file for this width - black margins, as before */
     }
@@ -285,9 +376,9 @@ void PaintWideSideWings()
     if (surface == 0) {
         return;
     }
-    /* Only the bars: x < ox and x >= ox + 640. The screen itself draws the 640 window. */
-    size_t bar_bytes = static_cast<size_t>(g_canvas_ox) * sizeof(unsigned short);
-    size_t right = static_cast<size_t>(g_canvas_ox + W8_GAME_W);
+    /* Only the bars: x < bar and x >= W - bar. The screen itself draws its window. */
+    size_t bar_bytes = static_cast<size_t>(bar) * sizeof(unsigned short);
+    size_t right = static_cast<size_t>(g_canvas_w - bar);
     for (int y = 0; y < W8_GAME_H; ++y) {
         unsigned char* line = surface + static_cast<size_t>(y) * pitch;
         const unsigned short* source = pixels + static_cast<size_t>(y) * g_canvas_w;
@@ -296,6 +387,7 @@ void PaintWideSideWings()
     }
     UnlockPrimarySurface();
     s_wings_on = true;
+    s_wings_bar = bar;
     s_wings_shaded = false;
     s_wings_clear_count = CanvasSideBarsClearCount();
     InvalidateCanvasSideBars(0);
@@ -305,10 +397,11 @@ void PaintWideSideWings()
 
 void UpdateWideSideWings(int screen)
 {
-    if (g_canvas_ox <= 0 || s_on_canvas || CanvasWideLayoutActive() || !ScreenWantsWings(screen)) {
+    if (WideSideBar() <= 0 || s_on_canvas || !ScreenWantsWings(screen)) {
         return;
     }
-    if (s_wings_on && s_wings_clear_count == CanvasSideBarsClearCount()) {
+    if (s_wings_on && s_wings_bar == WideSideBar() &&
+        s_wings_clear_count == CanvasSideBarsClearCount()) {
         return; /* they are there and nobody wiped them */
     }
     PaintWideSideWings();
@@ -362,7 +455,7 @@ bool DrawWideMarbleGap(int left, int top, int right, int bottom, int brightness,
     if (width <= 0 || width > 2 * g_canvas_ox) {
         return false;
     }
-    const unsigned short* marble = FindWideFullscreenArt(WINGS_PATH);
+    const unsigned short* marble = FindWideWingsArt();
     if (marble == 0) {
         return false;
     }
@@ -411,10 +504,10 @@ bool DrawWideMarbleGap(int left, int top, int right, int bottom, int brightness,
     return true;
 }
 
-bool DrawWideArtPiece(const char* path, int src_left, int src_top, int width, int height,
-                      int dst_left, int dst_top)
+/* Copy a rectangle of an art_width x 480 image to a canvas point. */
+static bool BlitArtPiece(const unsigned short* pixels, int art_width, int src_left, int src_top,
+                         int width, int height, int dst_left, int dst_top)
 {
-    const unsigned short* pixels = FindWideFullscreenArt(path);
     if (pixels == 0) {
         return false;
     }
@@ -439,8 +532,8 @@ bool DrawWideArtPiece(const char* path, int src_left, int src_top, int width, in
         src_top -= dst_top;
         dst_top = 0;
     }
-    if (src_left + width > g_canvas_w) {
-        width = g_canvas_w - src_left;
+    if (src_left + width > art_width) {
+        width = art_width - src_left;
     }
     if (dst_left + width > g_canvas_w) {
         width = g_canvas_w - dst_left;
@@ -462,10 +555,25 @@ bool DrawWideArtPiece(const char* path, int src_left, int src_top, int width, in
     size_t bytes = static_cast<size_t>(width) * sizeof(unsigned short);
     for (int y = 0; y < height; ++y) {
         memcpy(surface + static_cast<size_t>(dst_top + y) * pitch + static_cast<size_t>(dst_left) * 2,
-               pixels + static_cast<size_t>(src_top + y) * g_canvas_w + src_left, bytes);
+               pixels + static_cast<size_t>(src_top + y) * art_width + src_left, bytes);
     }
     UnlockPrimarySurface();
     return true;
+}
+
+bool DrawWideArtPiece(const char* path, int art_width, int src_left, int src_top, int width,
+                      int height, int dst_left, int dst_top)
+{
+    /* Its pieces lie at fixed places of the image: only a file made for this width. */
+    return BlitArtPiece(FindWideArt(path, art_width, ART_PIECES), art_width, src_left, src_top,
+                        width, height, dst_left, dst_top);
+}
+
+bool DrawWideHudGap(int src_left, int top, int width, int height, int dst_left)
+{
+    /* Like the wings: the file of this very width, else the middle of the plain widest one. */
+    return BlitArtPiece(FindWideArt(HUD_GAPS_PATH, g_canvas_w, ART_WINGS), g_canvas_w, src_left,
+                        top, width, height, dst_left, top);
 }
 
 bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, int width,
@@ -478,11 +586,14 @@ bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, i
     char path[64];
     _snprintf(path, sizeof(path), "Data\\Wide\\Stretch\\S%03X_%d_%d.sti", object, frame, image);
     path[sizeof(path) - 1] = '\0';
-    const unsigned short* pixels = FindWideFullscreenArt(path);
+    /* The strip is made for the width of the layout it is drawn in, and drawn from its left. */
+    const int layout_w = W8_GAME_W + 2 * CanvasHudOx();
+    const int layout_left = CanvasHudLeft();
+    const unsigned short* pixels = FindWideArt(path, layout_w, ART_PIECES);
     if (pixels == 0) {
         return false;
     }
-    const int ox2 = 2 * g_canvas_ox;
+    const int ox2 = 2 * CanvasHudOx();
     const int slice = cut_right - cut_left;
     const int strip_w = width + ox2;
     unsigned int pitch = 0;
@@ -495,11 +606,11 @@ bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, i
         if (y < 0 || y >= W8_GAME_H || y < clip_top || y >= clip_bottom) {
             continue;
         }
-        const unsigned short* source = pixels + static_cast<size_t>(row) * g_canvas_w;
+        const unsigned short* source = pixels + static_cast<size_t>(row) * layout_w;
         // reinterpret-ok: a row of the locked 16-bit surface
         unsigned short* line = reinterpret_cast<unsigned short*>(surface + static_cast<size_t>(y) * pitch);
-        for (int column = 0; column < strip_w && column < g_canvas_w; ++column) {
-            const int x = left + column;
+        for (int column = 0; column < strip_w && column < layout_w; ++column) {
+            const int x = layout_left + left + column;
             if (x < 0 || x >= g_canvas_w || source[column] == 0) {
                 continue; /* 0 - transparent pixel, as in the image itself */
             }

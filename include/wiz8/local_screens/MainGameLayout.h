@@ -9,6 +9,9 @@
        on the right (RIGHT), the message log stretched by 2*ox;
      - top bar and bottom line (y 450-480): left part LEFT, right part RIGHT,
        the middle stretched by repeating the middle piece of the image;
+     - on a canvas wider than 16:9 the stretched middle (log, turn bar, caption, bottom-panel
+       subscreens) keeps its 16:9 width (HUD_LEFT .. HUD_RIGHT, CanvasHudOx), and the gaps
+       between it and the edge parts are closed with carved stone (DrawHudGaps);
      - the 3D view is widened by ox on each side (g_viewport_modes modes);
      - bottom-panel subscreens (NPC, spells, item, lock, trap)
        are laid out the same way: left part on the left, right part on the right, the middle
@@ -41,20 +44,45 @@ inline int MainGameWideRight(int x)
     return x + CanvasAnchorShift(W8_ANCHOR_RIGHT);
 }
 
+/* The same for what stops at the 16:9 width: -/+ CanvasHudOx(). */
+inline int MainGameHudLeft(int x)
+{
+    return x + CanvasAnchorShift(W8_ANCHOR_HUD_LEFT);
+}
+inline int MainGameHudRight(int x)
+{
+    return x + CanvasAnchorShift(W8_ANCHOR_HUD_RIGHT);
+}
+
 /* 3D view rectangle for mode (0..6): g_viewport_modes, widened
    by ox on both sides (top/bottom unchanged). right/bottom are exclusive. */
 void MainGameViewportRect(int mode, W8ScreenRect* rect);
 
 /* Draw a catalog image of width width with left edge left so that on the
-   canvas it takes width + 2*ox: piece [0, cut_right) at the left edge (LEFT),
-   piece [cut_right, width) at the right (RIGHT), between them repeats of the middle
+   canvas it takes width + 2*ox (ox = CanvasHudOx): piece [0, cut_right) at the left (HUD_LEFT),
+   piece [cut_right, width) at the right (HUD_RIGHT), between them repeats of the middle
    slice [cut_left, cut_right). No new art needed. Outside the layout - the usual
    DrawCatalogImage(AndInvalidate). */
 void DrawCatalogImageWide(int object, int frame, int image, int left, int top, int width,
                           int cut_left, int cut_right, bool invalidate);
 
+/* The top bar: the view buttons' end at the left canvas edge, the spell icons' end at the right
+   one, the turn bar recess in the middle. Not marked for re-upload (as in the original). */
+void DrawMainGameRoof(void);
+
+/* Close the gaps between the edge parts of the HUD and its 16:9 middle. The band is one of
+   the rows of the HUD: the bottom panel with the log or with a subscreen, the bottom line.
+   Up to 16:9 there are no gaps and nothing is drawn. */
+enum W8HudGapBand {
+    W8_HUD_GAP_LOG = 0,       /* between radar / formation board and the message log */
+    W8_HUD_GAP_SUBSCREEN = 1, /* between the side strips and a bottom-panel subscreen */
+    W8_HUD_GAP_BOTTOM = 2,    /* the bottom line, on both sides of the caption */
+    W8_HUD_GAP_ROOF = 3       /* the top bar, on both sides of the turn bar */
+};
+void DrawHudGaps(int band);
+
 /* Combat round progress bar on the roof (image 0x8d, 286x13 at 177,2), filled to percent.
-   The roof recess under it is widened by 2*ox (DrawCatalogImageWide of the roof), so the bar
+   The roof recess under it is widened by 2*ox (DrawMainGameRoof, ox = CanvasHudOx), so the bar
    is stretched the same way (repeating its middle) and the fill runs over the whole recess
    177..463+2*ox. Only in the wide layout. */
 void DrawCombatProgressWide(int percent);
@@ -97,7 +125,7 @@ inline int FullscreenQuadOrigin(void)
 bool IsCursorInAnchoredRectangle(int anchor, int left, int top, int right, int bottom);
 
 /* Main log text rectangle (168,366)-(452,442), in layout A
-   widened by ox on both sides; via SetTextBoxRegionBounds. */
+   widened by CanvasHudOx on both sides; via SetTextBoxRegionBounds. */
 void SetMainTextBoxRegionBounds(void);
 
 /* ---------------------------------------------------------------------------
@@ -107,6 +135,8 @@ void SetMainTextBoxRegionBounds(void);
    358..450. In layout A they are laid out across the wide panel the same way as
    the HUD itself: left part at the left edge (in place of the radar), right part at the right (in
    place of the formation board), the middle stretched (like the message log).
+   "Edge" and ox below are those of the 16:9 middle (HUD_LEFT / HUD_RIGHT, CanvasHudOx): on a
+   wider canvas the whole subscreen stays in it, with W8_HUD_GAP_SUBSCREEN on both sides.
    Outside layout A none of this changes anything.
    --------------------------------------------------------------------------- */
 enum W8SubscreenPlacement {

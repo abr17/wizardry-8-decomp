@@ -26,6 +26,7 @@ static unsigned int s_frame_buffer_pitch;
 /* Layout A of the main screen (see canvas.h): whether it is on and where the
    2D drawing origin on the canvas currently is. */
 static bool s_wide_layout;
+static int s_layout_ox; /* the layout reaches this far beyond the 640 window on each side */
 static int s_draw_origin;
 
 /* Video2.cpp: the whole surface and the whole dirty-cell grid. */
@@ -105,7 +106,7 @@ static void ReadOutputSize(int* width, int* height, const char** source)
 }
 
 /* Bring any requested width to a valid one: a multiple of 8 (cell grid),
-   from 640 to 856. 854 becomes 856. */
+   from 640 to W8_CANVAS_MAX_W. 854 becomes 856. */
 static int NormalizeWidth(int width)
 {
     width = (width + W8_DIRTY_CELL - 1) / W8_DIRTY_CELL * W8_DIRTY_CELL;
@@ -304,9 +305,33 @@ int CanvasWidthForOutput(int width, int height)
     if (!SameTextAscii(value, "auto") && value[0] != '\0') {
         return NormalizeWidth(atoi(value));
     }
-    /* auto: by the output's aspect ratio, 16:9 (1.78) and wider -> 856, 16:10 (1.6) -> 768. */
-    const double aspect = static_cast<double>(width) / (height > 0 ? height : 1);
-    return aspect >= 1.70 ? 856 : (aspect >= 1.55 ? 768 : W8_GAME_W);
+    /* auto: the canvas has the output's aspect ratio. The widths with prepared art (3:2, 16:10,
+       16:9, 21:9, 32:9) are close enough up to 7 %: the nearest of them is taken, and the picture
+       is stretched by the rest. 1366x768, 2560x1080 and 3440x1440 differ by 1 % at most; shapes
+       in between (5:3, 17:9, 1024x600) keep the canvas they had before the ultrawide ones came,
+       with its whole panels instead of ones put together from repeated slices. */
+    static const int prepared[] = {W8_GAME_W, 720, 768, 856, 1144, W8_CANVAS_MAX_W};
+    const double exact = static_cast<double>(W8_GAME_H) * width / (height > 0 ? height : 1);
+    int nearest = 0;
+    double nearest_off = 0.07;
+    for (int index = 0; index < static_cast<int>(sizeof(prepared) / sizeof(prepared[0])); ++index) {
+        double off = exact / prepared[index] - 1.0;
+        if (off < 0) {
+            off = -off;
+        }
+        if (off < nearest_off) {
+            nearest = prepared[index];
+            nearest_off = off;
+        }
+    }
+    if (nearest != 0) {
+        return nearest;
+    }
+    if (exact >= W8_CANVAS_MAX_W) {
+        return W8_CANVAS_MAX_W;
+    }
+    /* to the nearest multiple of 8 (NormalizeWidth itself rounds up) */
+    return NormalizeWidth(static_cast<int>(exact) - W8_DIRTY_CELL / 2 + 1);
 }
 
 void DisplayPendingSettings(int* mode, int* width, int* height)
@@ -1251,16 +1276,23 @@ void CanvasClearSideBars(void)
     ClearSurfaceSideBars();
 }
 
-void CanvasSetWideLayout(bool active)
+void CanvasSetWideLayout(bool active, int max_width)
 {
     active = active && g_canvas_ox > 0;
-    if (active == s_wide_layout) {
+    int layout_ox = 0;
+    if (active) {
+        layout_ox = ((max_width < g_canvas_w ? max_width : g_canvas_w) - W8_GAME_W) / 2;
+    }
+    if (active == s_wide_layout && layout_ox == s_layout_ox) {
         return;
     }
+    const bool narrower = layout_ox < s_layout_ox;
     s_wide_layout = active;
+    s_layout_ox = layout_ox;
     s_draw_origin = g_canvas_ox;
-    if (!active) {
-        /* Leaving the main screen: wipe the HUD leftovers in the bars. */
+    if (!active || narrower) {
+        /* Leaving the main screen (or for a window narrower than the canvas): wipe the HUD
+           leftovers in the bars. */
         ClearSurfaceSideBars();
     }
     /* Either way: re-upload the whole canvas to the texture. */
@@ -1272,6 +1304,27 @@ bool CanvasWideLayoutActive(void)
     return s_wide_layout;
 }
 
+int CanvasLayoutOx(void)
+{
+    return s_layout_ox;
+}
+
+int CanvasLayoutLeft(void)
+{
+    return s_wide_layout ? g_canvas_ox - s_layout_ox : 0;
+}
+
+int CanvasHudOx(void)
+{
+    const int hud_ox = (W8_WINDOW_MAX_W - W8_GAME_W) / 2;
+    return s_layout_ox < hud_ox ? s_layout_ox : hud_ox;
+}
+
+int CanvasHudLeft(void)
+{
+    return s_wide_layout ? g_canvas_ox - CanvasHudOx() : 0;
+}
+
 int CanvasAnchorShift(int anchor)
 {
     if (!s_wide_layout) {
@@ -1279,9 +1332,13 @@ int CanvasAnchorShift(int anchor)
     }
     switch (anchor) {
     case W8_ANCHOR_LEFT:
-        return -g_canvas_ox;
+        return -s_layout_ox;
     case W8_ANCHOR_RIGHT:
-        return g_canvas_ox;
+        return s_layout_ox;
+    case W8_ANCHOR_HUD_LEFT:
+        return -CanvasHudOx();
+    case W8_ANCHOR_HUD_RIGHT:
+        return CanvasHudOx();
     default:
         return 0;
     }

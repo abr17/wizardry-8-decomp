@@ -62,7 +62,7 @@ enum {
 
 static int JournalWideStretch(void)
 {
-    return CanvasWideLayoutActive() ? 2 * g_canvas_ox : 0;
+    return 2 * CanvasLayoutOx();
 }
 
 /* Parchment (0x1b8) marked for re-upload; in the layout - stretched.
@@ -82,7 +82,8 @@ static void DrawJournalParchment(void)
     if (half <= 0) {
         return;
     }
-    const int cut = W8_JOURNAL_PARCHMENT_SLICE_TO; /* canvas x: the left part ends here */
+    /* canvas x: the left part ends here */
+    const int cut = CanvasLayoutLeft() + W8_JOURNAL_PARCHMENT_SLICE_TO;
     UINT32 pitch = 0;
     unsigned char* surface = static_cast<unsigned char*>(LockPrimarySurfaceFull(&pitch));
     if (surface == 0) {
@@ -505,9 +506,9 @@ unsigned char JournalScreenEnter(void)
     MSYS_Init();
     ResetRegions();
     UpdateHeldItemCursor();
-    /* Mod (wide windows): the journal over the whole canvas (see the top of the file). */
+    /* Mod (wide windows): the journal over the canvas, up to 16:9 (see the top of the file). */
     if (g_canvas_ox > 0 && CanvasWideWindowsEnabled()) {
-        CanvasSetWideLayout(true);
+        CanvasSetWideLayout(true, W8_WINDOW_MAX_W);
     }
     g_journal_entries = new W8GrowableVector<W8JournalEntry>();
     g_journal_panel = new W8JournalPanel(&g_journal_region_set);

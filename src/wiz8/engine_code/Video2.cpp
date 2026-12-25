@@ -210,7 +210,7 @@ srColorSurface* g_mouse_surface;
 srMaterial* g_blit_material;
 // GLOBAL: WIZ8 0x654adc
 /* Wide canvas: retail 0x12c0 = 80x60 cells; sized for the widest canvas
-   (107x60), only g_canvas_cells entries are used. */
+   (213x60), only g_canvas_cells entries are used. */
 srNode* g_surface_nodes[W8_CANVAS_MAX_CELLS];
 // GLOBAL: WIZ8 0x6595dc
 int g_surface_opaque_shader_bits;
@@ -2711,7 +2711,7 @@ void InvalidateCanvasSideBars(unsigned int flags)
    stSurface2D tile. The original is 128: the layer is cut into 128x128 textures, and
    when stretched to the screen the bilinear filter does not blend pixels of neighboring
    tiles - a stripe shows every 128 pixels. One texture for the whole
-   layer (nearest power of two: 1024 for W x 480) removes all seams.
+   layer (nearest power of two: 1024 or 2048 for W x 480) removes all seams.
    If the renderer cannot handle that size - 128, as before. */
 int SurfaceTileExtent(int width, int height)
 {
@@ -2942,7 +2942,7 @@ static void ComposeCanvasRect(const unsigned char* work, unsigned int pitch, int
    edge of the left wing (bevel next to the panel on the right). No image - dark gray. */
 static void FillZoneGaps(const unsigned char* work, unsigned int pitch)
 {
-    const unsigned short* marble = FindWideFullscreenArt("Data\\Wide\\WideFrame.sti");
+    const unsigned short* marble = FindWideWingsArt();
     int fill_count = CanvasZoneFillCount();
     for (int index = 0; index < fill_count; ++index) {
         const W8CanvasFill* fill = CanvasZoneFillAt(index);

@@ -1339,14 +1339,18 @@ bool IsPortraitObscuredByNpcDialogue(unsigned int party_slot)
 {
     if (gXStatus.fNpcDialogueMode && !g_npc_interaction_state->scripted_dialogue &&
         g_npc_interaction_state->dialogue_panels[2]->m_fEnabled) {
-        /* Layout A: the transcript is pinned to the right canvas edge together with
-           the right portrait column, so it overlaps them exactly as in the
-           original - the original's check. If the panel is still centered
-           (anchor not set), the old rule applies: overlap
-           only while the middle has not separated from the column. */
+        /* Mod, layout A: up to 16:9 the transcript is pinned to the right canvas edge together
+           with the right portrait column, so it overlaps them exactly as in the original - the
+           original's check. On a wider canvas the subscreen stays in the 16:9 middle: once its
+           right end (0x269) is clear of the column (from 0x200 at the edge), no portrait is
+           covered. If the panel is still centered (anchor not set), the old rule applies:
+           overlap only while the middle has not separated from the column. */
         if (CanvasWideLayoutActive() &&
             g_npc_interaction_state->dialogue_panels[2]->m_layoutAnchor == W8_ANCHOR_CENTER &&
             g_npc_interaction_state->dialogue_panels[2]->m_bounds.right <= 0x200 + g_canvas_ox) {
+            return false;
+        }
+        if (CanvasLayoutOx() - CanvasHudOx() >= 0x269 - 0x200) {
             return false;
         }
         return static_cast<W8NpcDialogueTextController*>(

@@ -76,8 +76,9 @@ W8Vector<W8AutomapNote*>* g_automap_notes;
 
 /* ---- Mod: wide map (wide canvas, 2026-10-12) ----
    While the map is open on a canvas wider than 640 (and [Canvas] WideAutomap=1), the canvas
-   layout A is on (canvas.h): the mouse sees the whole canvas, the right button column
-   is pinned to the right edge, and the map field is stretched by ox on both sides:
+   layout A is on (canvas.h), up to 16:9 (W8_WINDOW_MAX_W; stone wings beside it on a wider
+   canvas): the mouse sees the whole layout, the right button column is pinned to its right
+   edge, and the map field is widened by ox (CanvasLayoutOx) on both sides:
    game x from 12-ox to 467+ox (12..467 in the original, 455 pixels). The scale is the
    same (pixels per world unit), just more of the map is visible at the sides: the width
    of the visible world = zoom * (455+2ox)/455, the height - zoom, as before. With ox = 0
@@ -86,7 +87,7 @@ extern float g_automap_zoom; /* defined below */
 
 static int AutomapWideOx(void)
 {
-    return CanvasWideLayoutActive() ? g_canvas_ox : 0;
+    return CanvasLayoutOx();
 }
 
 /* Left and right (exclusive) bounds of the map field in game x, width in pixels. */
@@ -115,26 +116,27 @@ static float AutomapWorldWidth(void)
     return g_automap_zoom * (static_cast<float>(455 + 2 * ox) / 455.0f);
 }
 
-/* Map frame (catalog 0x14a, 640x480) over the whole canvas: the left part at the left edge,
+/* Map frame (catalog 0x14a, 640x480) over the whole layout: the left part at the left edge,
    the letter N above the middle of the field, the right column at the right edge; gaps ox wide
    are filled by repeating the smooth piece of the frame [150, 210) (top and bottom of the frame,
    the middle is transparent - the field is there). */
 static void DrawAutomapBorderWide(void)
 {
-    const int ox = g_canvas_ox;
+    const int ox = AutomapWideOx();
+    const int layout_left = CanvasLayoutLeft(); /* origins below are counted from it */
     enum { N_LEFT = 218, N_RIGHT = 260, SLICE_LEFT = 150, SLICE_RIGHT = 210 };
-    DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, 0, 0, N_LEFT);                  /* canvas 0 .. 218 */
-    DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, ox, N_LEFT, N_RIGHT);           /* N centered */
-    DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, 2 * ox, N_RIGHT, 0x280);        /* to the right edge */
+    DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, layout_left, 0, N_LEFT);
+    DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, layout_left + ox, N_LEFT, N_RIGHT); /* N centered */
+    DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, layout_left + 2 * ox, N_RIGHT, 0x280);
     const int slice = SLICE_RIGHT - SLICE_LEFT;
-    const int gaps[2] = {N_LEFT, N_RIGHT + ox}; /* where the gaps start on the canvas */
+    const int gaps[2] = {N_LEFT, N_RIGHT + ox}; /* where the gaps start */
     for (int gap = 0; gap < 2; ++gap) {
         for (int start = gaps[gap]; start < gaps[gap] + ox; start += slice) {
             int width = gaps[gap] + ox - start;
             if (width > slice) {
                 width = slice;
             }
-            DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, start - SLICE_LEFT, SLICE_LEFT,
+            DrawCatalogImagePiece(0x14a, 0, 0, 0, 0, layout_left + start - SLICE_LEFT, SLICE_LEFT,
                                   SLICE_LEFT + width);
         }
     }
@@ -717,9 +719,9 @@ unsigned char AutomapScreenEnter(void)
 {
     stScript script;
     MSYS_Init();
-    /* Mod: wide map - canvas layout for the whole time the map screen is open. */
+    /* Mod: wide map - canvas layout, up to 16:9, for the whole time the map screen is open. */
     if (g_canvas_ox > 0 && CanvasWideAutomapEnabled()) {
-        CanvasSetWideLayout(true);
+        CanvasSetWideLayout(true, W8_WINDOW_MAX_W);
     }
     GetLightDirection(&g_automap_saved_light_direction);
     GetWorldLightValue(g_world, &g_automap_saved_ambient_light);
@@ -811,10 +813,10 @@ unsigned char AutomapScreenEnter(void)
     g_automap_overlay_redraw = true;
     SetPrimarySurfaceTextureHint2Enabled(false);
     if (AutomapWideOx()) {
-        /* Mod: the whole canvas and the frame across the full width. */
+        /* Mod: the whole layout and the frame across its full width. */
         {
             CanvasOriginScope scope(0);
-            ClearSurfaceRect(0, 0, g_canvas_w, 480);
+            ClearSurfaceRect(CanvasLayoutLeft(), 0, g_canvas_w - CanvasLayoutLeft(), 480);
         }
         DisableCursorScene();
         DrawAutomapBorderWide();
@@ -1715,13 +1717,14 @@ void RenderAutomapFrame(void)
             }
             unsigned int pitch;
             if (AutomapWideOx()) {
-                /* Mod: world snapshot in canvas coordinates; the field is canvas 12 .. 467+2ox. */
+                /* Mod: world snapshot in canvas coordinates (the field's game x + g_canvas_ox). */
                 void* pixels = LockPrimarySurfaceFull(&pitch);
                 srColorSurface* surface = SR_NEW(W8ColorSurface)(
                     srPixelConvert::SURFACE_ARGB1555, pixels, g_canvas_w, 0x1e0, pitch);
                 surface->setFilter(&srBoxFilter);
+                int left = AutomapViewLeft() + g_canvas_ox;
                 int right = AutomapViewRight() + g_canvas_ox;
-                surface->blit(0xc, 0x20, *g_automap_surface, 0xc, 0x20, right, 0x1d3);
+                surface->blit(left, 0x20, *g_automap_surface, left, 0x20, right, 0x1d3);
                 surface->release();
             } else {
                 void* pixels = LockPrimarySurface(&pitch);
@@ -2191,11 +2194,11 @@ void RenderAutomapMarkers(void)
         }
     }
     if (g_automap_page != 2) {
-        /* Mod: wide map - notes are drawn with window origin 0 (canvas x):
+        /* Mod: wide map - notes are drawn with the window origin at the layout's left edge:
            field 12 .. 467+2ox, drawing x = game x + shift. With ox = 0
            shift = 0 and the window origin is unchanged - as in the original. */
         const int shift = AutomapWideOx();
-        CanvasOriginScope note_scope(shift != 0 ? 0 : CanvasDrawOrigin());
+        CanvasOriginScope note_scope(shift != 0 ? CanvasLayoutLeft() : CanvasDrawOrigin());
         SGPRect saved_clip;
         GetClippingRect(&saved_clip);
         SGPRect clip = {0xc, 0x20, 0x1d3 + 2 * shift, 0x1d3};

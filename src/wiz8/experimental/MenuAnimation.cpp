@@ -3,11 +3,13 @@
    experimental features (off by default, removable whole).
 
    The video: Data\WIDE\MENU_ANIM.AVI, 16-bit ZMBV (the DOSBox capture codec, lossless
-   RGB 5:6:5 in an AVI file), 856x480, looped. ZMBV is simple: every frame is zlib data
-   (one zlib stream from keyframe to keyframe), a keyframe holds the whole picture, any other
-   frame holds for each 16x16 block a motion vector into the previous picture plus an optional
-   XOR difference. zlib is already in the game. The whole file is read into memory on menu
-   entry and decoded frame by frame; the 768 and 640 canvases show the centre of the picture.
+   RGB 5:6:5 in an AVI file), 480 rows, at least as wide as the canvas (ours is 1706, which
+   covers 32:9), looped. ZMBV is simple: every frame is zlib data (one zlib stream from keyframe
+   to keyframe), a keyframe holds the whole picture, any other frame holds for each 16x16 block
+   a motion vector into the previous picture plus an optional XOR difference. zlib is already in
+   the game. The whole file is read into memory on menu
+   entry and decoded frame by frame; a canvas narrower than the video shows the centre of
+   the picture.
 
    The menu items (Data\Options\introtext_*.sti) are opaque strips with a piece of the
    original background baked in; over a moving background they would show as rectangles.
@@ -80,13 +82,11 @@ bool EndsWithNoCase(const char* text, const char* tail)
 /* ---------------- the video ---------------- */
 
 enum {
-    VIDEO_W = 856,
+    MAX_VIDEO_W = 2048,
     VIDEO_H = 480,
     BORDER = 16, /* ZMBV keeps 16 pixels around the picture for motion vectors */
-    PITCH = VIDEO_W + 2 * BORDER,
     ROWS = VIDEO_H + 2 * BORDER,
-    MAX_FRAMES = 4096,
-    MAX_BLOCKS = (VIDEO_W / 4 + 1) * (VIDEO_H / 4 + 1)
+    MAX_FRAMES = 4096
 };
 
 struct Block {
@@ -94,6 +94,8 @@ struct Block {
     int w, h;
 };
 
+int s_video_w;                /* the video's width, at least the canvas's */
+int s_pitch;                  /* pixels per row of a bordered picture */
 unsigned char* s_file;        /* the whole AVI */
 const unsigned char* s_chunk[MAX_FRAMES];
 unsigned int s_chunk_size[MAX_FRAMES];
@@ -107,6 +109,7 @@ unsigned int s_work_size;
 z_stream s_zlib;
 bool s_zlib_ready;
 Block* s_blocks;
+int s_max_blocks;             /* room in s_blocks */
 int s_block_count;
 unsigned short* s_lut;        /* RGB 5:6:5 -> surface format (5:5:5 + alpha bit, black 0) */
 unsigned short s_alpha = 0x8000; /* the surface's alpha bit, read from a loaded picture */
@@ -169,13 +172,16 @@ bool ParseAvi(unsigned int size)
         }
         pos = body + length + (length & 1);
     }
-    if (!zmbv || width != VIDEO_W || height != VIDEO_H || s_frames == 0) {
+    if (!zmbv || width < g_canvas_w || width > MAX_VIDEO_W || height != VIDEO_H || s_frames == 0) {
         char text[160];
-        wsprintfA(text, "MENU_ANIM.AVI: need ZMBV %dx%d, file is %s %dx%d with %d frames", VIDEO_W,
-                  VIDEO_H, zmbv ? "ZMBV" : "not ZMBV", width, height, s_frames);
+        wsprintfA(text, "MENU_ANIM.AVI: need ZMBV %d..%dx%d, file is %s %dx%d with %d frames",
+                  g_canvas_w, MAX_VIDEO_W, VIDEO_H, zmbv ? "ZMBV" : "not ZMBV", width, height,
+                  s_frames);
         Log(text);
         return false;
     }
+    s_video_w = width;
+    s_pitch = width + 2 * BORDER;
     if (s_period_us < 10000 || s_period_us > 1000000) {
         s_period_us = 66667; /* 15 fps */
     }
@@ -225,14 +231,14 @@ bool DecodeFrame(int index)
         int bh = data[6];
         s_block_count = 0;
         for (int y = 0; y < VIDEO_H; y += bh) {
-            for (int x = 0; x < VIDEO_W; x += bw) {
-                if (s_block_count >= MAX_BLOCKS) {
+            for (int x = 0; x < s_video_w; x += bw) {
+                if (s_block_count >= s_max_blocks) {
                     Log("too many blocks");
                     return false;
                 }
                 Block* block = &s_blocks[s_block_count++];
-                block->start = (y + BORDER) * PITCH + x + BORDER;
-                block->w = VIDEO_W - x < bw ? VIDEO_W - x : bw;
+                block->start = (y + BORDER) * s_pitch + x + BORDER;
+                block->w = s_video_w - x < bw ? s_video_w - x : bw;
                 block->h = VIDEO_H - y < bh ? VIDEO_H - y : bh;
             }
         }
@@ -277,13 +283,14 @@ bool DecodeFrame(int index)
     }
 
     if (key) {
-        if (used < static_cast<unsigned int>(VIDEO_W * VIDEO_H * 2)) {
+        if (used < static_cast<unsigned int>(s_video_w * VIDEO_H * 2)) {
             Log("keyframe too short");
             return false;
         }
         unsigned short* picture = s_buffer[s_current];
         for (int y = 0; y < VIDEO_H; ++y) {
-            memcpy(picture + (y + BORDER) * PITCH + BORDER, work + y * VIDEO_W * 2, VIDEO_W * 2);
+            memcpy(picture + (y + BORDER) * s_pitch + BORDER, work + y * s_video_w * 2,
+                   s_video_w * 2);
         }
     } else {
         const unsigned short* old_picture = s_buffer[s_current];
@@ -305,7 +312,7 @@ bool DecodeFrame(int index)
                 Log("motion vector out of range");
                 return false;
             }
-            const unsigned short* src = old_picture + block->start + vy * PITCH + vx;
+            const unsigned short* src = old_picture + block->start + vy * s_pitch + vx;
             unsigned short* dst = new_picture + block->start;
             for (int y = 0; y < block->h; ++y) {
                 if (has_xor) {
@@ -321,8 +328,8 @@ bool DecodeFrame(int index)
                 } else {
                     memcpy(dst, src, static_cast<size_t>(block->w) * 2);
                 }
-                src += PITCH;
-                dst += PITCH;
+                src += s_pitch;
+                dst += s_pitch;
             }
         }
         s_current ^= 1;
@@ -615,9 +622,9 @@ bool MakeItemImages(void)
 void BlitPicture(unsigned char* surface, unsigned int pitch, int x0, int y0, int x1, int y1)
 {
     const unsigned short* picture = s_buffer[s_current];
-    int shift = (VIDEO_W - g_canvas_w) / 2;
+    int shift = (s_video_w - g_canvas_w) / 2;
     for (int y = y0; y < y1; ++y) {
-        const unsigned short* src = picture + (y + BORDER) * PITCH + BORDER + shift;
+        const unsigned short* src = picture + (y + BORDER) * s_pitch + BORDER + shift;
         unsigned short* dst = reinterpret_cast<unsigned short*>(surface + static_cast<size_t>(y) * pitch);
         for (int x = x0; x < x1; ++x) {
             dst[x] = s_lut[src[x]];
@@ -692,6 +699,7 @@ void FreeVideo(void)
     s_block_count = 0;
 }
 
+/* Read and check the video: false if it is missing, damaged or narrower than the canvas. */
 bool LoadVideo(void)
 {
     char path[MAX_PATH];
@@ -724,18 +732,20 @@ bool LoadVideo(void)
         FreeVideo();
         return false;
     }
-    s_buffer[0] = new unsigned short[PITCH * ROWS];
-    s_buffer[1] = new unsigned short[PITCH * ROWS];
-    memset(s_buffer[0], 0, PITCH * ROWS * sizeof(unsigned short));
-    memset(s_buffer[1], 0, PITCH * ROWS * sizeof(unsigned short));
-    s_work_size = VIDEO_W * VIDEO_H * 2 + MAX_BLOCKS * 2 + 1024;
+    s_max_blocks = (s_video_w / 4 + 1) * (VIDEO_H / 4 + 1);
+    s_buffer[0] = new unsigned short[s_pitch * ROWS];
+    s_buffer[1] = new unsigned short[s_pitch * ROWS];
+    memset(s_buffer[0], 0, s_pitch * ROWS * sizeof(unsigned short));
+    memset(s_buffer[1], 0, s_pitch * ROWS * sizeof(unsigned short));
+    s_work_size = s_video_w * VIDEO_H * 2 + s_max_blocks * 2 + 1024;
     s_work = new unsigned char[s_work_size];
-    s_blocks = new Block[MAX_BLOCKS];
+    s_blocks = new Block[s_max_blocks];
     s_current = 0;
     s_decoded = -1;
 
     char text[160];
-    wsprintfA(text, "MENU_ANIM.AVI: %d frames, %u us per frame", s_frames, s_period_us);
+    wsprintfA(text, "MENU_ANIM.AVI: %dx%d, %d frames, %u us per frame", s_video_w, VIDEO_H,
+              s_frames, s_period_us);
     Log(text);
     return true;
 }

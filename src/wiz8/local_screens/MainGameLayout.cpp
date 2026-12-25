@@ -77,7 +77,7 @@ static void ApplyMainGameRegionAnchors(void)
     SetSlotAnchors(REGION_CONDITION_BUTTON_FIRST, 8, 1);
     SetSlotAnchors(REGION_PORTRAIT_ROWS_FIRST,
                    REGION_PORTRAIT_ROWS_LAST - REGION_PORTRAIT_ROWS_FIRST + 1, 6);
-    SetRangeAnchor(REGION_TEXT_TABS_FIRST, REGION_TEXT_TABS_LAST, W8_ANCHOR_LEFT);
+    SetRangeAnchor(REGION_TEXT_TABS_FIRST, REGION_TEXT_TABS_LAST, W8_ANCHOR_HUD_LEFT);
     SetSlotAnchors(REGION_EDGE_PORTRAIT_FIRST, 8, 1);
     SetRegionLayoutAnchor(REGION_RADAR_CIRCLE, W8_ANCHOR_LEFT);
     SetRegionLayoutAnchor(REGION_FORMATION_CIRCLE, W8_ANCHOR_RIGHT);
@@ -95,7 +95,8 @@ void MainGameLayoutEnter(void)
     CanvasSetWideLayout(true);
     ApplyMainGameRegionAnchors();
     if (CanvasWideLayoutActive() && !s_text_mute_widened) {
-        /* The log background is stretched, and so is its "muting" region (center, edges +-ox). */
+        /* The log background is stretched, and so is its "muting" region (center, edges +-ox;
+           on a canvas wider than 16:9 it covers the stone beside the log as well). */
         W8Region& mute = g_regions[REGION_TEXT_MUTE];
         s_text_mute_x1 = mute.x1;
         s_text_mute_x2 = mute.x2;
@@ -194,8 +195,9 @@ void DrawCatalogImageWide(int object, int frame, int image, int left, int top, i
         return;
     }
 
-    const int ox = g_canvas_ox;
-    const int slice = cut_right - cut_left; /* width of the repeated slice */
+    const int ox = CanvasHudOx();
+    const int layout_left = CanvasHudLeft(); /* origins below are counted from it */
+    const int slice = cut_right - cut_left;     /* width of the repeated slice */
     SGPRect saved_clip;
     GetClippingRect(&saved_clip);
 
@@ -207,7 +209,7 @@ void DrawCatalogImageWide(int object, int frame, int image, int left, int top, i
             short image_width = 0;
             short image_height = 0;
             GetCatalogImageSize(object, frame, image, &image_width, &image_height);
-            CanvasOriginScope scope(0);
+            CanvasOriginScope scope(layout_left);
             InvalidateRegion(left, top, left + width + 2 * ox, top + image_height, 1);
         }
         return;
@@ -217,37 +219,94 @@ void DrawCatalogImageWide(int object, int frame, int image, int left, int top, i
         LogStretchWithoutStrip(object, frame, image, width, cut_left, cut_right);
     }
 
-    /* 1) Left part [0, cut_right) at the left canvas edge (window origin 0). */
-    DrawWidePiece(object, frame, image, left, top, 0, left, left + cut_right, saved_clip);
+    /* 1) Left part [0, cut_right) at the left edge of the layout (window origin 0). */
+    DrawWidePiece(object, frame, image, left, top, layout_left, left, left + cut_right, saved_clip);
     /* 2) Repeats of the slice [cut_left, cut_right): the k-th repeat is shifted by k*slice
-          to the right; fills [left+cut_right, left+cut_right+2*ox) on the canvas. */
-    const int fill_end = left + cut_right + 2 * ox; /* canvas: where the right part starts */
+          to the right; fills [left+cut_right, left+cut_right+2*ox) of the layout. */
+    const int fill_end = left + cut_right + 2 * ox; /* where the right part starts */
     for (int k = 1; slice > 0 && (k - 1) * slice < 2 * ox; ++k) {
         int origin = k * slice;
         int clip_right = left + cut_right;
         if (clip_right > fill_end - origin) {
             clip_right = fill_end - origin; /* do not run under the right part */
         }
-        DrawWidePiece(object, frame, image, left, top, origin, left + cut_left, clip_right,
-                      saved_clip);
+        DrawWidePiece(object, frame, image, left, top, layout_left + origin, left + cut_left,
+                      clip_right, saved_clip);
     }
-    /* 3) Right part [cut_right, width) at the right canvas edge (origin 2*ox). */
-    DrawWidePiece(object, frame, image, left, top, 2 * ox, left + cut_right, left + width,
-                  saved_clip);
+    /* 3) Right part [cut_right, width) at the right edge of the layout (origin 2*ox). */
+    DrawWidePiece(object, frame, image, left, top, layout_left + 2 * ox, left + cut_right,
+                  left + width, saved_clip);
     SetClippingRect(&saved_clip);
 
     if (invalidate) {
         short image_width = 0;
         short image_height = 0;
         GetCatalogImageSize(object, frame, image, &image_width, &image_height);
-        CanvasOriginScope scope(0);
+        CanvasOriginScope scope(layout_left);
         InvalidateRegion(left, top, left + width + 2 * ox, top + image_height, 1);
     }
 }
 
+/* Brightness of wing stone that fills a gap where there is no picture for it (0.6: ~23 -> ~14). */
+const int kMutedStone = 153;
+
+/* Where the gaps of each band are: rows, distance of the left gap from the left canvas edge,
+   of the right gap from the right one, and the same distances in the picture (a subscreen
+   takes the place of the radar and the formation board, so the carving beside the log moves
+   outward with the gap). */
+struct W8HudGapPlace {
+    int top;
+    int height;
+    int from_left;
+    int from_right;
+    int art_left;
+    int art_right;
+};
+static const W8HudGapPlace kHudGaps[] = {
+    {0x166, 0x5c, 0x80, 0x80, 0x80, 0x80},   /* W8_HUD_GAP_LOG */
+    {0x166, 0x5c, 0x17, 0x17, 0x80, 0x80},   /* W8_HUD_GAP_SUBSCREEN */
+    {0x1c2, 0x1e, 0x157, 0x70, 0x157, 0x70}, /* W8_HUD_GAP_BOTTOM */
+    {0, 0x12, 0xb1, 0xb1, 0xb1, 0xb1}        /* W8_HUD_GAP_ROOF */
+};
+
+void DrawHudGaps(int band)
+{
+    const int gap = CanvasLayoutOx() - CanvasHudOx();
+    if (gap <= 0) {
+        return;
+    }
+    const W8HudGapPlace& place = kHudGaps[band];
+    const int left[2] = {place.from_left, g_canvas_w - place.from_right - gap};
+    const int art[2] = {place.art_left, g_canvas_w - place.art_right - gap};
+    CanvasOriginScope scope(0); /* window origin 0: x is a canvas x */
+    for (int side = 0; side < 2; ++side) {
+        if (!DrawWideHudGap(art[side], place.top, gap, place.height, left[side])) {
+            /* No picture: darkened wing stone, as beside the lock mechanism. */
+            DrawWideMarbleGap(left[side], place.top, left[side] + gap, place.top + place.height,
+                              kMutedStone, false);
+        }
+        InvalidateRegion(left[side], place.top, left[side] + gap, place.top + place.height, 1);
+    }
+}
+
+void DrawMainGameRoof(void)
+{
+    /* main_roof is 640 wide, its turn bar recess is 0xb1..0x1cf: the whole image stretched to
+       16:9 by repeating its middle 40 px. */
+    DrawCatalogImageWide(0x85, 0, 0, 0, 0, 0x280, 300, 340, false);
+    if (CanvasLayoutOx() <= CanvasHudOx()) {
+        return;
+    }
+    /* Wider: that is the middle, its ends go to the canvas edges with stone between. */
+    DrawHudGaps(W8_HUD_GAP_ROOF);
+    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, 0, 0, 0xb1);
+    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, 2 * g_canvas_ox, 0x1cf, 0x280);
+}
+
 void DrawCombatProgressWide(int percent)
 {
-    const int ox = g_canvas_ox;
+    const int ox = CanvasHudOx();
+    const int hud_left = CanvasHudLeft(); /* the x below are counted from it */
     const int left = 0xb1;      /* 177: bar position, as in the original */
     const int top = 2;
     const int width = 0x11e;    /* 286: bar image width */
@@ -259,18 +318,18 @@ void DrawCombatProgressWide(int percent)
     } else if (percent > 100) {
         percent = 100;
     }
-    /* Canvas x where the fill ends: the whole widened recess is 286 + 2*ox long. */
+    /* x where the fill ends: the whole widened recess is 286 + 2*ox long. */
     const int fill = left + (percent * (width + 2 * ox)) / 100;
-    const int fill_end = left + cut_right + 2 * ox; /* canvas: where the right part starts */
+    const int fill_end = left + cut_right + 2 * ox; /* where the right part starts */
     SGPRect saved_clip;
     GetClippingRect(&saved_clip);
     SGPRect base = {0, 0, 0x280, 0x1e0};
-    /* A piece drawn with window origin o shows canvas [a, b) as image x [a - o, b - o). */
+    /* A piece drawn with window origin hud_left + o shows [a, b) as image x [a - o, b - o). */
     int right = left + cut_right;
     if (right > fill) {
         right = fill;
     }
-    DrawWidePiece(0x8d, 0, 0, left, top, 0, left, right, base);
+    DrawWidePiece(0x8d, 0, 0, left, top, hud_left, left, right, base);
     for (int k = 1; (k - 1) * slice < 2 * ox; ++k) {
         const int origin = k * slice;
         right = left + cut_right;
@@ -280,19 +339,19 @@ void DrawCombatProgressWide(int percent)
         if (right > fill - origin) {
             right = fill - origin;
         }
-        DrawWidePiece(0x8d, 0, 0, left, top, origin, left + cut_left, right, base);
+        DrawWidePiece(0x8d, 0, 0, left, top, hud_left + origin, left + cut_left, right, base);
     }
     right = left + width;
     if (right > fill - 2 * ox) {
         right = fill - 2 * ox;
     }
-    DrawWidePiece(0x8d, 0, 0, left, top, 2 * ox, left + cut_right, right, base);
+    DrawWidePiece(0x8d, 0, 0, left, top, hud_left + 2 * ox, left + cut_right, right, base);
     SetClippingRect(&saved_clip);
 
     short image_width = 0;
     short image_height = 0;
     GetCatalogImageSize(0x8d, 0, 0, &image_width, &image_height);
-    CanvasOriginScope scope(0);
+    CanvasOriginScope scope(hud_left);
     InvalidateRegion(left, top, left + width + 2 * ox, top + image_height, 1);
 }
 
@@ -330,7 +389,7 @@ void SetMainTextBoxRegionBounds(void)
 {
     /* Original: SetTextBoxRegionBounds(0xa8, 0x16e, 0x1c4, 0x1ba). The line
        wrap width (right - left - 10) grows by itself. */
-    SetTextBoxRegionBounds(MainGameWideLeft(0xa8), 0x16e, MainGameWideRight(0x1c4), 0x1ba);
+    SetTextBoxRegionBounds(MainGameHudLeft(0xa8), 0x16e, MainGameHudRight(0x1c4), 0x1ba);
 }
 
 /* ---- Bottom-panel subscreens (2026-10-12), see MainGameLayout.h ---- */
@@ -427,17 +486,17 @@ void PlaceSubscreenPanel(Controls* panel, int placement)
     switch (placement) {
     case W8_SUBSCREEN_LEFT:
         panel->m_wideMode = W8_PANEL_WIDE_NONE;
-        panel->SetLayoutAnchor(W8_ANCHOR_LEFT);
+        panel->SetLayoutAnchor(W8_ANCHOR_HUD_LEFT);
         break;
     case W8_SUBSCREEN_RIGHT:
         panel->m_wideMode = W8_PANEL_WIDE_NONE;
-        panel->SetLayoutAnchor(W8_ANCHOR_RIGHT);
+        panel->SetLayoutAnchor(W8_ANCHOR_HUD_RIGHT);
         break;
     case W8_SUBSCREEN_STRETCH:
-        /* Everything the panel has in 640-coordinates is counted from the left canvas edge
+        /* Everything the panel has in 640-coordinates is counted from the left end
            (like LEFT); only the background and explicitly stretched children are stretched. */
         panel->m_wideMode = W8_PANEL_WIDE_STRETCH;
-        panel->SetLayoutAnchor(W8_ANCHOR_LEFT);
+        panel->SetLayoutAnchor(W8_ANCHOR_HUD_LEFT);
         break;
     default: /* W8_SUBSCREEN_CENTER_FILL */
         panel->m_wideMode = W8_PANEL_WIDE_FILL_GAPS;
@@ -513,7 +572,8 @@ bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int 
     if (!SubscreenArtGeometry(object, frame, image, &offset_x, &width, &height)) {
         return false; /* size unknown - let it be drawn as in the original */
     }
-    const int ox = g_canvas_ox;
+    const int ox = CanvasHudOx();
+    const int hud_left = CanvasHudLeft(); /* origins and canvas x below are counted from it */
     const W8SubscreenArtCuts* cuts = FindSubscreenArtCuts(object, frame, image, width);
     if (wide_mode == W8_PANEL_WIDE_STRETCH) {
         /* The piece before the slice at the left edge, the piece after it at the right, between them
@@ -530,7 +590,7 @@ bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int 
                              offset_x + slice_from, offset_x + slice_to, false);
         return true;
     }
-    /* W8_PANEL_WIDE_FILL_GAPS: the panel itself is centered (window origin ox),
+    /* W8_PANEL_WIDE_FILL_GAPS (window origins from hud_left): the panel itself is centered (ox),
        gaps ox wide to its left and right. The image is cut into 3 pieces:
        [0, left_edge) - at the left edge of the left gap (window origin 0),
        [left_edge, right_edge) - centered (window origin ox),
@@ -547,21 +607,23 @@ bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int 
        the old slices. Repeating image slices produced black holes and "teeth". */
     {
         const int art_left = left + offset_x;
-        const int muted = 153; /* 0.6: wing stone ~23 -> ~14 */
+        const int art_width = W8_GAME_W + 2 * ox;
+        const int gap_left = hud_left + art_left;
         const char* niche = "Data\\Wide\\LockpickGaps.sti";
         bool filled =
-            DrawWideArtPiece(niche, 0, 358, ox, height, art_left, top) &&
-            DrawWideArtPiece(niche, ox, 358, ox, height, art_left + width + ox, top);
+            DrawWideArtPiece(niche, art_width, 0, 358, ox, height, gap_left, top) &&
+            DrawWideArtPiece(niche, art_width, ox, 358, ox, height, gap_left + width + ox, top);
         if (!filled) {
-            filled = DrawWideMarbleGap(art_left, top, art_left + ox, top + height, muted, false) &&
-                     DrawWideMarbleGap(art_left + width + ox, top, art_left + width + 2 * ox,
-                                       top + height, muted, false);
+            filled = DrawWideMarbleGap(gap_left, top, gap_left + ox, top + height, kMutedStone,
+                                       false) &&
+                     DrawWideMarbleGap(gap_left + width + ox, top, gap_left + width + 2 * ox,
+                                       top + height, kMutedStone, false);
         }
         if (filled) {
             SGPRect saved_clip;
             GetClippingRect(&saved_clip);
-            DrawWidePiece(object, frame, image, left, top, ox, art_left, art_left + width,
-                          saved_clip);
+            DrawWidePiece(object, frame, image, left, top, hud_left + ox, art_left,
+                          art_left + width, saved_clip);
             SetClippingRect(&saved_clip);
             return true;
         }
@@ -584,20 +646,21 @@ bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int 
     const int image_left = left + offset_x;
     SGPRect saved_clip;
     GetClippingRect(&saved_clip);
-    DrawWidePiece(object, frame, image, left, top, 0, image_left, image_left + left_edge,
+    DrawWidePiece(object, frame, image, left, top, hud_left, image_left, image_left + left_edge,
                   saved_clip);
-    DrawWidePiece(object, frame, image, left, top, ox, image_left + left_edge,
+    DrawWidePiece(object, frame, image, left, top, hud_left + ox, image_left + left_edge,
                   image_left + right_edge, saved_clip);
-    DrawWidePiece(object, frame, image, left, top, 2 * ox, image_left + right_edge,
+    DrawWidePiece(object, frame, image, left, top, hud_left + 2 * ox, image_left + right_edge,
                   image_left + width, saved_clip);
     SetClippingRect(&saved_clip);
     /* Gaps in canvas coordinates: the left one right after the left edge piece,
        the right one right after the central piece (which is shifted by ox). */
     FillCanvasWithImageSlice(object, frame, image, top, offset_x + left_from, offset_x + left_to,
-                             image_left + left_edge, image_left + left_edge + ox);
+                             hud_left + image_left + left_edge,
+                             hud_left + image_left + left_edge + ox);
     FillCanvasWithImageSlice(object, frame, image, top, offset_x + right_from,
-                             offset_x + right_to, image_left + right_edge + ox,
-                             image_left + right_edge + 2 * ox);
+                             offset_x + right_to, hud_left + image_left + right_edge + ox,
+                             hud_left + image_left + right_edge + 2 * ox);
     return true;
 }
 
@@ -616,8 +679,8 @@ bool InvalidateSubscreenPanelArt(int wide_mode, int object, int frame, int image
     /* Both modes occupy the same area on the canvas: from left (joint with the left
        neighbour at the left edge) to the right edge of the image + 2*ox (joint with the right
        neighbour at the right edge). For FILL_GAPS this is gap + the panel itself + gap. */
-    CanvasOriginScope scope(0); /* x below are canvas coordinates */
-    InvalidateRegion(left, top, left + offset_x + width + 2 * g_canvas_ox, top + height, flags);
+    CanvasOriginScope scope(CanvasHudLeft()); /* x below count from the left end of the middle */
+    InvalidateRegion(left, top, left + offset_x + width + 2 * CanvasHudOx(), top + height, flags);
     return true;
 }
 
@@ -630,7 +693,7 @@ void StretchWidgetRegion(W8Widget* widget)
        the original W8Widget::UpdateRegionBounds), so the call can be repeated
        on every full redraw of the subscreen. */
     const Controls* panel = widget->m_pPanel;
-    const int stretch = CanvasWideLayoutActive() ? 2 * g_canvas_ox : 0;
+    const int stretch = 2 * CanvasHudOx();
     SetRegionBounds(static_cast<unsigned int>(widget->m_region),
                     static_cast<unsigned short>(panel->m_bounds.left + widget->m_left),
                     static_cast<unsigned short>(panel->m_bounds.top + widget->m_top),
@@ -643,7 +706,7 @@ int SubscreenPanelStretch(const Controls* panel)
     if (panel == 0 || panel->m_wideMode != W8_PANEL_WIDE_STRETCH || !CanvasWideLayoutActive()) {
         return 0;
     }
-    return 2 * g_canvas_ox;
+    return 2 * CanvasHudOx();
 }
 
 void SetBottomPanelRegionBounds(unsigned int region_index)

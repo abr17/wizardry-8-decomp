@@ -158,7 +158,7 @@ void ToViewport(int x, int y, float* u, float* v)
 /* Visible world width / height (as AutomapWorldWidth). */
 float WidthPerZoom(void)
 {
-    int ox = CanvasWideLayoutActive() ? g_canvas_ox : 0;
+    int ox = CanvasLayoutOx();
     return static_cast<float>(455 + 2 * ox) / 455.0f;
 }
 
