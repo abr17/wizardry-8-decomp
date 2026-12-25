@@ -85,6 +85,17 @@ unsigned FrameRateFrameCount(void);
 int FrameRateLogicTicks(void);
 float FrameRateAutomapPanScale(void);
 
+/* [Experimental] RestoreMissingSkies=1: the game's common sky (DefaultSky: Sun, Moon, clouds)
+   on the open levels the original leaves without a sky (RestoreSkies.cpp: Bayjin, the Swamp,
+   Trynton, the Rattkin level); caves and other closed levels keep none. It writes the sky
+   numbers of those levels in the original's level table, which is read at a level load, so a
+   change applies the next time a level is entered or a game is loaded. Read once and cached;
+   the setter writes the ini and the table. Install: HybridInstall, once; checks that the table
+   is the original's, writes it for the switch and returns a line for wiz8hy.log. */
+bool ExperimentalRestoreSkiesEnabled(void);
+void ExperimentalSetRestoreSkies(bool enabled);
+const char* ExperimentalInstallRestoreSkies(void);
+
 /* Animated main menu (MenuAnimation.cpp). The video is Data\WIDE\MENU_ANIM.AVI: 16-bit ZMBV
    (lossless RGB 5:6:5, AVI), 856x480, looped; narrower canvases show its centre.
    Start: on menu entry, before the background is drawn; true - the animation runs.

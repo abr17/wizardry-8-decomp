@@ -130,6 +130,7 @@ int s_animated_menu_ui;
 int s_modern_map_ui;
 int s_original_fixes_ui;
 int s_frame_rate_fix_ui;
+int s_restore_skies_ui;
 
 /* A switch saved to wiz8wide.ini as soon as it is clicked. */
 class W8ExperimentalCheckbox : public W8OptionsCheckbox {
@@ -188,7 +189,8 @@ void W8OptionsExperimentalPanel::Populate()
             30, 0, 22, g_W8TextBufferAlignCenter, TEXT_NORMAL);
     m_content_top += 44;
 
-    /* the animated menu is saved at once and used by the next menu; the others apply at once */
+    /* the animated menu is saved at once and used by the next menu, the skies at the next level
+       load; the others apply at once */
     AddSwitch(LocalizedOr(L"Animated Main Menu", L"Animiertes Hauptmenü", L"Menu principal animé",
                           L"Анимированное главное меню"),
               &s_animated_menu_ui, ExperimentalAnimatedMenuEnabled(), ExperimentalSetAnimatedMenu);
@@ -201,6 +203,9 @@ void W8OptionsExperimentalPanel::Populate()
     AddSwitch(LocalizedOr(L"Alternative Game Tick", L"Alternativer Spieltakt",
                           L"Cadence de jeu alternative", L"Альтернативный игровой такт"),
               &s_frame_rate_fix_ui, ExperimentalFrameRateFixEnabled(), ExperimentalSetFrameRateFix);
+    AddSwitch(LocalizedOr(L"Restore Missing Skies", L"Fehlende Himmel ergänzen",
+                          L"Ciels manquants restaurés", L"Восстановление неба"),
+              &s_restore_skies_ui, ExperimentalRestoreSkiesEnabled(), ExperimentalSetRestoreSkies);
     m_content_top += 22;
 
     /* what "experimental" means */
