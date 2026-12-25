@@ -6811,11 +6811,15 @@ void ApplyPendingTooltip(void)
 static void PositionSelectionToolTip(POINT point)
 {
     int y = point.y - g_cursor_image_height / 2;
-    if (point.x < 0) {
-        point.x = 2;
+    /* Mod: wide canvas layout A, the cursor may be anywhere on the canvas, game x
+       -ox .. 640+ox (as in RegionManager.cpp for the help texts). Off: the original's 0..640. */
+    const int screen_left = CanvasWideLayoutActive() ? -g_canvas_ox : 0;
+    const int screen_right = 0x280 + (CanvasWideLayoutActive() ? g_canvas_ox : 0);
+    if (point.x < screen_left) {
+        point.x = screen_left + 2;
     }
-    if (point.x + g_help_box_width + 2 > 0x27f) {
-        point.x = 0x280 - (g_help_box_width + 2);
+    if (point.x + g_help_box_width + 2 > screen_right - 1) {
+        point.x = screen_right - (g_help_box_width + 2);
     }
     if (y < 0) {
         y = 2;
@@ -6854,7 +6858,7 @@ void SetCombatSelection(int value)
                 wcscat(text, health);
                 wcscat(text, L")");
                 VideoToolTip(text);
-                PositionSelectionToolTip(point);
+                PositionSelectionToolTip(point); /* Mod: wide canvas */
             }
         }
         return;
@@ -6959,7 +6963,7 @@ void SetCombatTarget(int value)
             wchar_t* text = FormatItemDisplayName(&item->item, true);
 
             VideoToolTip(text);
-            PositionSelectionToolTip(point);
+            PositionSelectionToolTip(point); /* Mod: wide canvas */
         }
     }
 }
