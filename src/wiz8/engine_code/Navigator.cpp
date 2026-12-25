@@ -2213,9 +2213,10 @@ void W8Navigator::UpdateNavigation(unsigned char skip_movement, bool slowed)
             }
             /* Mod (robustness): a frame with no game time, but the height
                was adjusted (snapping to the ground) - dy/0 = infinity, and
-               TickAnimation spun 2^31 frames (hang at camp, when
-               monsters start moving again). The original would hang in this case too;
-               with dy = 0 it sets the minimum speed - we always do that. */
+               TickAnimation of this port spun 2^31 frames (hang at camp, when
+               monsters start moving again). The original does not hang here: its
+               _ftol keeps the low half of a 64-bit fistp, 0 for infinity and NaN.
+               With dy = 0 it sets the minimum speed - we always do that. */
             if (g_game_time_accumulator->GetFrameDelta() == g_float_zero ||
                 !(movement.movement_speed < 3.0e38f)) {
                 movement.movement_speed = minimum_speed;
