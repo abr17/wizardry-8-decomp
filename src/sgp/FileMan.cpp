@@ -1,4 +1,4 @@
-/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-06, 2026-10-07.
+/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-06, 2026-10-07, 2026-12-24.
    Distributed under the accompanying SFI Source Code license agreement. */
 // Filename :	FileMan.c
 //	Purpose :	function definitions for the memory manager
@@ -1046,25 +1046,63 @@ INT32 CompareSGPFileTimes(SGP_FILETIME* pFirstFileTime, SGP_FILETIME* pSecondFil
 // FUNCTION: WIZ8 0x00405740
 BOOLEAN AddSubdirectoryToPath(CHAR8* subdirectory)
 {
-    char path[520];
-    CHAR environment[520];
-    unsigned int length;
+    /* Mod fix (long PATH): the original reads PATH into a 520-byte stack buffer and appends
+       ";<current folder>\<subdirectory>" with strcat, checking no length. When PATH and the
+       game folder together are longer than about 514 characters the text runs over the return
+       address and the game crashes at start (a PATH of 479 characters with the game in a
+       42-character folder did it); with a PATH of 520 characters or more the buffer is not
+       filled at all and the result is undefined. Here PATH is read whole into a block of the
+       size Windows asks for, every length is checked, and the folder comes from
+       GetCurrentDirectoryA (this function runs in the patch's DLL, whose C runtime is not the
+       one the game started with). Where the original's buffers were large enough the result
+       is the same: PATH + ";" + folder. */
+    /* Windows: the longest value of one variable, its NUL included. */
+    enum { ENVIRONMENT_LIMIT = 32767 };
+    char path[MAX_PATH + 4];
+    char* environment;
+    DWORD length;
+    DWORD needed;
+    DWORD have;
+    size_t sub_length;
+    size_t path_length;
+    BOOLEAN added = FALSE;
 
-    if (subdirectory && strlen(subdirectory)) {
-        _getcwd(path, 0x208);
-        length = strlen(path);
-        if (path[length != 0 ? length - 1 : 0] != '\\') {
-            strcat(path, "\\");
-        }
-        strcat(path, subdirectory);
-        if (GetEnvironmentVariableA("PATH", environment, 0x208)) {
-            strcat(environment, ";");
-            strcat(environment, path);
-            SetEnvironmentVariableA("PATH", environment);
-            return TRUE;
-        }
+    if (!subdirectory || !subdirectory[0]) {
+        return FALSE;
     }
-    return FALSE;
+    sub_length = strlen(subdirectory);
+    length = GetCurrentDirectoryA(MAX_PATH, path);
+    if (length == 0 || length >= MAX_PATH) {
+        return FALSE;
+    }
+    if (path[length - 1] != '\\') {
+        path[length++] = '\\';
+    }
+    if (length + sub_length >= sizeof(path)) {
+        return FALSE;
+    }
+    memcpy(path + length, subdirectory, sub_length + 1);
+    path_length = length + sub_length;
+
+    /* With no buffer the call returns the size PATH needs, its NUL included; 0: there is no
+       PATH or it is empty, and the original adds nothing then either. */
+    needed = GetEnvironmentVariableA("PATH", NULL, 0);
+    if (needed == 0) {
+        return FALSE;
+    }
+    environment = (char*)HeapAlloc(GetProcessHeap(), 0, needed + 1 + path_length + 1);
+    if (!environment) {
+        return FALSE;
+    }
+    have = GetEnvironmentVariableA("PATH", environment, needed);
+    if (have != 0 && have < needed && have + 1 + path_length < ENVIRONMENT_LIMIT) {
+        environment[have] = ';';
+        memcpy(environment + have + 1, path, path_length + 1);
+        SetEnvironmentVariableA("PATH", environment);
+        added = TRUE;
+    }
+    HeapFree(GetProcessHeap(), 0, environment);
+    return added;
 }
 
 // FUNCTION: WIZ8 0x004058a0
