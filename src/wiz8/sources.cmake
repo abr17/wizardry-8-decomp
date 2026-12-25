@@ -227,6 +227,7 @@ set(WIZ8_SOURCE_UNITS
     src/wiz8/experimental/FixedTick.cpp
     src/wiz8/experimental/FrameRateFixes.cpp
     src/wiz8/experimental/RestoreSkies.cpp
+    src/wiz8/experimental/SkipExitAd.cpp
     src/w8diff/w8diff_core.c
     src/w8diff/w8diff_port.cpp
 )

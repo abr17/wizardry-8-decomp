@@ -96,6 +96,13 @@ bool ExperimentalRestoreSkiesEnabled(void);
 void ExperimentalSetRestoreSkies(bool enabled);
 const char* ExperimentalInstallRestoreSkies(void);
 
+/* [Experimental] SkipExitAd=1: the game ends at once instead of showing the full-screen
+   advertisement (Data\Options\Falcon.sti) of the exit screen until a key or a mouse button
+   is pressed (SkipExitAd.cpp; asked by ExitScreenEnter, screen12.cpp). Read once and cached;
+   the setter writes the ini and applies at once. */
+bool ExperimentalSkipExitAdEnabled(void);
+void ExperimentalSetSkipExitAd(bool enabled);
+
 /* Animated main menu (MenuAnimation.cpp). The video is Data\WIDE\MENU_ANIM.AVI: 16-bit ZMBV
    (lossless RGB 5:6:5, AVI), 1706x480, looped; a narrower canvas shows its centre.
    Start: on menu entry, before the background is drawn; true - the animation runs.

@@ -1,4 +1,5 @@
 #include "wiz8/regions.h"
+#include "wiz8/experimental.h" /* Experimental: ExperimentalSkipExitAdEnabled */
 #include "wiz8/layouts/screen_state.h"
 #include "wiz8/local_screens/Screens.h"
 #include "wiz8/video_object_catalog.h"
@@ -42,7 +43,14 @@ unsigned char ExitScreenEnter(void)
     UpdateHeldItemCursor();
     colour = Get16BPPColor(0x10101);
     ColorFillVideoSurfaceArea(FRAME_BUFFER, 0, 0, 0x280, 0x1e0, colour);
-    DrawCatalogImage(FRAME_BUFFER, 0x1e4, 0, 0, 0, 0, VO_BLT_SRCTRANSPARENCY, 0);
+    if (ExperimentalSkipExitAdEnabled()) {
+        /* Experimental (experimental.h, SkipExitAd): no picture, and no wait for a key:
+           ExitScreenFrame, which the game loop calls right after this, closes the screen when
+           the program is no longer running. */
+        gfProgramIsRunning = 0;
+    } else {
+        DrawCatalogImage(FRAME_BUFFER, 0x1e4, 0, 0, 0, 0, VO_BLT_SRCTRANSPARENCY, 0);
+    }
     ResetTransientRenderScenes();
     return 1;
 }

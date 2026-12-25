@@ -131,6 +131,7 @@ int s_modern_map_ui;
 int s_original_fixes_ui;
 int s_frame_rate_fix_ui;
 int s_restore_skies_ui;
+int s_skip_exit_ad_ui;
 
 /* A switch saved to wiz8wide.ini as soon as it is clicked. */
 class W8ExperimentalCheckbox : public W8OptionsCheckbox {
@@ -206,6 +207,9 @@ void W8OptionsExperimentalPanel::Populate()
     AddSwitch(LocalizedOr(L"Restore Missing Skies", L"Fehlende Himmel ergänzen",
                           L"Ciels manquants restaurés", L"Восстановление неба"),
               &s_restore_skies_ui, ExperimentalRestoreSkiesEnabled(), ExperimentalSetRestoreSkies);
+    AddSwitch(LocalizedOr(L"Skip Exit Advertisement", L"Keine Werbung beim Beenden",
+                          L"Pas de publicité en quittant", L"Без рекламы при выходе"),
+              &s_skip_exit_ad_ui, ExperimentalSkipExitAdEnabled(), ExperimentalSetSkipExitAd);
     m_content_top += 22;
 
     /* what "experimental" means */
