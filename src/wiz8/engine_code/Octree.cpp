@@ -835,6 +835,142 @@ void W8Octree::BuildFrustumPlanes()
     }
 }
 
+/* Mod (draw distance): how far the region-link list is trusted for the cells of this frame. */
+struct W8FarCells {
+    bool let_through;    /* there is a list and k > 1: the cells beyond the reach pass it */
+    bool all_beyond;     /* there is no reach: every cell passes */
+    float reach_squared; /* from the camera to the cell's centre */
+    float half_cell;
+};
+
+/* Mod (draw distance, wiz8wide.ini [Display] ViewDistance k): far scenery popped up in clear air
+   above k = 1. m_projected_regions is the region-link list (.rlk) of the camera's region-grid cell
+   or of the region volume it stands in (CollectVisibleRegions 0x00430d50,
+   ProjectLinkedRegionsForLocation 0x00431050), and UpdateVisibility 0x004304a0 drops every region
+   the list does not name. The level editor built the lists (BuildRegionLinks 0x004314c0, SampleRegionLinks
+   0x00431e10) from test renders with the level's own far plane F0 (WorldGetFarClip), so a list is
+   complete only to about F0 (off axis its 120-degree probe reaches farther, so it names some far
+   pieces, not all). At k > 1 the far plane and the fog are at k x F0: a far rock stayed cut until
+   the party stepped into a cell whose list names it.
+   Here the list keeps its verdict only where it could judge: a region that reaches farther from
+   the camera than the reach is let through (set in m_projected_regions too, so that the
+   IntersectWith keeps it; nothing reads that set after the IntersectWith). This function does it
+   for the region volumes and returns the reach for the cells (CellBeyondReach).
+   Margin: RegionKeyForPoint 0x00432720 files the links of every sample (the editor's grid points
+   every 3 path nodes, its stored points, the camera path nodes) under the sample's own cell or
+   region volume, so a list's samples lie anywhere in the camera's cell (at most a cell diagonal,
+   sqrt(3) x cell, from the camera) or anywhere in the camera's volume (at most its farthest corner
+   from the camera). That distance is D: a point nearer than F0 - D is nearer than F0 to every
+   sample, so the list could judge it. A region volume is tested at its farthest corner (its
+   corners bound it) against F0 - D. A cell is tested at its centre against F0 - D - (h + r): h =
+   half a cell diagonal, r = m_spatial.m_max_region_radius, because a cell's region owns every
+   polygon that touches the cell, out to r from its centre (retail BuildFrustumPlanes pads the
+   frustum by r for the same reason).
+   Haze: both reaches are also capped at the k = 1 fog start F0 x environment_range_start (when
+   that lies between 0 and 1). The lists have errors at any distance (sparse samples, a 320x240
+   probe, 9 pixels or fewer dropped); at k = 1 those between fog start and F0 were inside the haze,
+   at k > 1 they would be in clear air, so there too the list is not trusted.
+   With no list (m_projected_regions_valid false, which includes the editor's own
+   SampleRegionLinks) and at k = 1 nothing is changed. */
+static W8FarCells LetFarVolumesThrough(W8Octree* octree)
+{
+    W8FarCells cells = {false, false, 0.0f, 0.0f};
+    const W8OctSpatialState& spatial = octree->m_spatial;
+    const W8OctreeView& view = octree->view;
+    if (!octree->m_projected_regions_valid) {
+        return cells;
+    }
+    W8World* world = GetWorld();
+    if (!(WorldGetRenderFarScale(world) > 1.0)) {
+        return cells;
+    }
+    const float cell_diagonal = 1.7320508f * spatial.m_region_grid_cell;
+    float sample_distance_squared = cell_diagonal * cell_diagonal;
+    int index;
+    int point;
+    for (index = 1; index < spatial.m_region_count; ++index) {
+        W8OctRegionVolume* volume = &spatial.m_region_volumes[index];
+        if (!PointInsideFrustum(&view.camera_location, volume->m_planes)) {
+            continue;
+        }
+        for (point = 1; point < 9; ++point) {
+            srVector3T<float> delta = volume->m_points[point] - view.camera_location;
+            float distance_squared = delta.LengthSquared();
+            if (distance_squared > sample_distance_squared) {
+                sample_distance_squared = distance_squared;
+            }
+        }
+    }
+    float far_distance = static_cast<float>(WorldGetFarClip(world));
+    float volume_reach = far_distance - static_cast<float>(sqrt(sample_distance_squared));
+    float cell_reach =
+        volume_reach - (cell_diagonal * g_float_half + spatial.m_max_region_radius);
+    float fog_start = world->environment_range_start;
+    if (fog_start > 0.0f && fog_start < 1.0f) {
+        fog_start *= far_distance;
+        if (volume_reach > fog_start) {
+            volume_reach = fog_start;
+        }
+        if (cell_reach > fog_start) {
+            cell_reach = fog_start;
+        }
+    }
+    cells.let_through = true;
+    cells.all_beyond = !(cell_reach > 0.0f);
+    cells.reach_squared = cells.all_beyond ? 0.0f : cell_reach * cell_reach;
+    cells.half_cell = spatial.m_region_grid_cell * g_float_half;
+
+    /* MarkVisibleRegions with the list's skip dropped for a volume that reaches beyond the reach;
+       its own far and frustum tests stay. */
+    bool all_volumes_beyond = !(volume_reach > 0.0f);
+    float volume_reach_squared = all_volumes_beyond ? 0.0f : volume_reach * volume_reach;
+    float radius_squared = view.far_clip * view.far_clip;
+    for (index = 1; index < spatial.m_region_count; ++index) {
+        W8OctRegionVolume* volume = &spatial.m_region_volumes[index];
+        if (volume->m_region_bit == 0 || octree->m_projected_regions->Test(volume->m_region_bit)) {
+            continue;
+        }
+        srVector3T<float> delta = view.camera_location - volume->m_points[0];
+        if (delta.LengthSquared() >= radius_squared) {
+            continue;
+        }
+        bool beyond = all_volumes_beyond;
+        for (point = 1; !beyond && point < 9; ++point) {
+            srVector3T<float> corner = volume->m_points[point] - view.camera_location;
+            beyond = corner.LengthSquared() > volume_reach_squared;
+        }
+        if (!beyond) {
+            continue;
+        }
+        bool visible = PointInsideFrustum(&volume->m_points[0], view.frustum_planes);
+        for (point = 1; !visible && point < 9; ++point) {
+            visible = PointInsideFrustum(&volume->m_points[point], view.frustum_planes);
+        }
+        if (visible) {
+            octree->m_current_regions->Set(volume->m_region_bit);
+            octree->m_projected_regions->Set(volume->m_region_bit);
+        }
+    }
+    return cells;
+}
+
+/* Mod (draw distance): whether the cell's centre is beyond the reach of LetFarVolumesThrough. */
+static bool CellBeyondReach(const W8Octree* octree, const W8FarCells& cells, short cell_x,
+                            short cell_y, short cell_z)
+{
+    if (cells.all_beyond) {
+        return true;
+    }
+    const W8OctSpatialState& spatial = octree->m_spatial;
+    const srVector3T<float>& camera = octree->view.camera_location;
+    const float cell = spatial.m_region_grid_cell;
+    srVector3T<float> delta;
+    delta.x = cell_x * cell + cells.half_cell + spatial.m_minimum.x - camera.x;
+    delta.y = cell_y * cell + cells.half_cell + spatial.m_minimum.y - camera.y;
+    delta.z = cell_z * cell + cells.half_cell + spatial.m_minimum.z - camera.z;
+    return delta.LengthSquared() > cells.reach_squared;
+}
+
 /* Collect the cells around the camera into the current region set.
 
    Two setup helpers refresh the frame state. The leaf cell radius comes from
@@ -843,12 +979,15 @@ void W8Octree::BuildFrustumPlanes()
    inside the spatial extent is considered: the near cells descend the branch
    array directly, while the far cells filter through
    PointInsideFrustum first. Either way the reached node contributes
-   the region stored at its branch head. */
+   the region stored at its branch head.
+
+   Mod: above draw distance k = 1 the regions too far for the region-link lists pass them. */
 // FUNCTION: WIZ8 0x0042fe90
 void W8Octree::CollectVisibleCells()
 {
     BuildFrustumPlanes();
     MarkVisibleRegions();
+    const W8FarCells far_cells = LetFarVolumesThrough(this);
     short radius =
         static_cast<short>((static_cast<int>((view.far_clip / m_spatial.m_region_grid_cell)) + 1));
     srVector3T<short> center;
@@ -897,6 +1036,10 @@ void W8Octree::CollectVisibleCells()
                     unsigned short region = m_branches[node].region;
                     if (region != 0) {
                         m_current_regions->Set(region);
+                        if (far_cells.let_through &&
+                            CellBeyondReach(this, far_cells, cell_x, cell_y, cell_z)) {
+                            m_projected_regions->Set(region);
+                        }
                     }
                 }
             }
