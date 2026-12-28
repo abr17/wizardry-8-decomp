@@ -59,10 +59,6 @@
 // GLOBAL: WIZ8 0x0069C130
 static unsigned int* g_options_panel_region_sets;
 
-/* Mod: the open resolution drop-down list covers this label (below). */
-class W8OptionsPanel;
-bool OptionsDropdownCoversText(const W8OptionsPanel* panel, const W8TextBuffer* text);
-
 /* Mod: top of the monster speed slider (5x in the original). */
 #define W8_MAX_MONSTER_SPEED 10.0f
 
@@ -2220,8 +2216,8 @@ void W8OptionsPanel::AddChoicesText(const wchar_t* label, int count, const wchar
 
 /* ---- Mod (2026-10-16): display mode and resolution instead of 3D Setup ----
    Second "Video" page. The choice is written to wiz8wide.ini and applied immediately
-   (VideoApplyDisplaySettings) if the screen aspect ratio does not change; otherwise - from
-   the next launch (different canvas width), which a line under the setting says.
+   (VideoApplyDisplaySettings); for a screen of another shape this screen is left and entered
+   again, because the canvas gets another width (ReenterOptionsScreen).
    The resolution is chosen from a list that opens on a click on its field, in the look of
    the class and race lists of character creation (CG_Profession.sti) with the game's scroll
    bar (Main_Scroll.sti): every size at once, grouped by screen shape. */
@@ -2253,6 +2249,7 @@ const W8ScreenSize kWindowSizes[] = {
 enum {
     W8_SCREEN_SIZE_MAX = 64,
     W8_SCREEN_SHAPES = sizeof(kScreenShapes) / sizeof(kScreenShapes[0]), /* also: "other" */
+    W8_RARE_SHAPES = W8_SCREEN_SHAPES - 1, /* from here on, 5:4 and "other": IsSizeOffered */
     W8_RESOLUTION_ROW_MAX = W8_SCREEN_SIZE_MAX + W8_SCREEN_SHAPES + 1,
 
     W8_CG_FIELD = 0x104,     /* Char Generation\CG_Profession.sti: field and list frames */
@@ -2263,12 +2260,14 @@ enum {
     W8_SCROLL_BAR_W = 0x10,
     W8_SCROLL_THUMB_H = 10,
 
-    W8_RESOLUTION_LEFT = 0x95,     /* the field and the list in the panel; the right edge is */
-    W8_RESOLUTION_RIGHT = 0x161,   /* that of the check boxes, which the open list covers */
+    W8_RESOLUTION_LEFT = 0x9b,     /* the field and the list in the panel: clear of the labels */
+    W8_RESOLUTION_RIGHT = 0x161,   /* at the left on a 4:3 screen; the right edge is that of the */
+                                   /* check boxes, which the open list covers */
     W8_RESOLUTION_LIST_TOP = 0x1d, /* the open list reaches this high at most */
     W8_RESOLUTION_ROW_H = 18,
     W8_RESOLUTION_FRAME = 3,   /* the frame above the first and below the last row */
     W8_RESOLUTION_INDENT = 14, /* sizes stand to the right of their group's heading */
+    W8_RESOLUTION_TEXT = 5,    /* the words from the row's left edge */
     W8_WHEEL_ROWS = 3
 };
 
@@ -2412,17 +2411,33 @@ bool IsMonitorMode(int width, int height)
     return false;
 }
 
-/* Index in kScreenShapes, or W8_SCREEN_SHAPES. 2 % off is still the same shape: 1366x768 and
-   1360x768 are sold as 16:9. */
+/* 2 % off is still the same shape: 1366x768 and 1360x768 are sold as 16:9. */
+bool HasShape(const W8ScreenSize& size, double ratio)
+{
+    const double off = size.width / (size.height * ratio);
+    return off > 0.98 && off < 1.02;
+}
+
+/* Index in kScreenShapes, or W8_SCREEN_SHAPES. */
 int ScreenShape(const W8ScreenSize& size)
 {
     for (int shape = 0; shape < W8_SCREEN_SHAPES; ++shape) {
-        const double off = size.width / (size.height * kScreenShapes[shape].ratio);
-        if (off > 0.98 && off < 1.02) {
+        if (HasShape(size, kScreenShapes[shape].ratio)) {
             return shape;
         }
     }
     return W8_SCREEN_SHAPES;
+}
+
+/* Drivers report 5:4 modes and modes of no common shape on monitors of other shapes too. They are
+   offered only where the monitor has that very shape. Its shape is the desktop's: the list holds
+   the modes of the main monitor up to the desktop's size, and that size is one of them. The size
+   chosen in the settings stays in the list. */
+bool IsSizeOffered(const W8ScreenSize& size)
+{
+    return ScreenShape(size) < W8_RARE_SHAPES ||
+           HasShape(size, static_cast<double>(g_desktop.width) / g_desktop.height) ||
+           (size.width == g_display_width && size.height == g_display_height);
 }
 
 /* A row of the open list: a size, or the heading of a group (no size). */
@@ -2449,7 +2464,7 @@ int BuildResolutionRows(W8ResolutionRow (&rows)[W8_RESOLUTION_ROW_MAX])
     for (int shape = 0; shape <= W8_SCREEN_SHAPES; ++shape) {
         bool headed = false;
         for (int index = 0; index < size_count; ++index) {
-            if (ScreenShape(sizes[index]) != shape) {
+            if (ScreenShape(sizes[index]) != shape || !IsSizeOffered(sizes[index])) {
                 continue;
             }
             if (!headed) {
@@ -2501,14 +2516,23 @@ void UpdateDropdown(void)
     g_dropdown.value->SetEnabled(!borderless);
 }
 
-/* Save the choice and apply it: immediately if the aspect ratio is the same, otherwise show
-   that a restart is needed. */
 W8OptionsSelection* g_mode_selection; /* mode group on the page (owned by the panel) */
 
-const wchar_t* RestartNote(void)
+/* The page to open again after the settings screen has been left and entered for a canvas of
+   another width; -1 = none. */
+int g_page_to_reopen = -1;
+
+/* Leaves this screen and enters it again: GameLoop applies the waiting settings in between
+   (VideoApplyWaitingDisplaySettings). Mode 3 opens the panel that was open last. */
+void ReenterOptionsScreen(void)
 {
-    return LocalizedOr(L"Restart the game to apply.", L"Neustart erforderlich.",
-                       L"Red\x00e9marrez le jeu.", L"Нужен перезапуск игры.");
+    W8OptionsScreen* screen = g_options_screen;
+    if (screen != 0 && screen->m_selected_panel != -1) {
+        g_page_to_reopen = screen->m_panel[screen->m_selected_panel]->m_current;
+    }
+    g_pending_screen_state.mode = 3;
+    SetPendingScreenState(W8_SCREEN_OPTIONS);
+    RequestScreenTransition();
 }
 
 void SetDisplayNote(const wchar_t* text)
@@ -2518,6 +2542,8 @@ void SetDisplayNote(const wchar_t* text)
     }
 }
 
+/* Save the choice and apply it: at once if the canvas stays the same, otherwise between leaving
+   this screen and entering it again. */
 void ApplyDisplaySelection(void)
 {
     /* Full screen: first ask the device whether the monitor supports
@@ -2539,11 +2565,18 @@ void ApplyDisplaySelection(void)
         return;
     }
     DisplaySaveSettings(g_display_mode_value, g_display_width, g_display_height);
+    if (g_display_mode_value == W8_DISPLAY_WINDOW) {
+        /* a window too large for the work area opens smaller: name the size it has */
+        int mode;
+        DisplayPendingSettings(&mode, &g_display_width, &g_display_height);
+    }
     g_saved_mode = g_display_mode_value;
     g_saved_width = g_display_width;
     g_saved_height = g_display_height;
-    const bool applied = VideoApplyDisplaySettings();
-    SetDisplayNote(applied ? &g_empty_wide_string : RestartNote());
+    if (!VideoApplyDisplaySettings()) {
+        ReenterOptionsScreen();
+    }
+    SetDisplayNote(&g_empty_wide_string);
     UpdateDropdown();
     RefreshOptionsScreen();
 }
@@ -2626,6 +2659,7 @@ private:
     }
     Part PartAtCursor(int* y) const;
     void UpdateHover();
+    void FitWidth();
     void ScrollTo(int first);
     void DragThumb();
     void DrawRow(int row, int left, int top, int right);
@@ -2633,7 +2667,8 @@ private:
 
     W8ResolutionRow m_rows[W8_RESOLUTION_ROW_MAX];
     int m_row_count;
-    int m_visible; /* how many rows fit */
+    int m_field_left; /* the left edge of the field below */
+    int m_visible;    /* how many rows fit */
     int m_first;   /* the topmost visible row */
     int m_thumb;   /* the thumb's place on the track, pixels */
     int m_hover;   /* the size under the cursor, or -1 */
@@ -2654,11 +2689,32 @@ unsigned char ResolutionListRegionEvent(const InputAtom* event, W8Region* region
 
 W8ResolutionList::W8ResolutionList(Controls* owner, int left, int right, int bottom)
     : W8Widget(owner, 0xffffffff, left, bottom, right, bottom), m_open(false), m_row_count(0),
-      m_visible(0), m_first(0), m_thumb(0), m_hover(-1), m_hover_part(OUTSIDE), m_pressed(OUTSIDE)
+      m_field_left(left), m_visible(0), m_first(0), m_thumb(0), m_hover(-1),
+      m_hover_part(OUTSIDE), m_pressed(OUTSIDE)
 {
     UpdateRegionBounds(1, 0, 0, 0); /* empty: the right edge is left of the left one */
     SetRegionCallback(m_region, ResolutionListRegionEvent, g_regions[m_region].callback_id);
     m_text.SetLayoutMode(g_W8TextBufferAlignMiddle | g_W8TextBufferAlignLeft);
+}
+
+/* As wide as the field, and wider to the left when a row needs it: the larger of the two widths,
+   as a combo box does it (CB_SETDROPPEDWIDTH; the program measures the items). The words of a
+   translation and the digits of the desktop's size decide. */
+void W8ResolutionList::FitWidth()
+{
+    int widest = 0;
+    for (int row = 0; row < m_row_count; ++row) {
+        if (m_rows[row].size.width != 0) {
+            wchar_t text[48];
+            FormatSize(text, m_rows[row].size.width, m_rows[row].size.height);
+            const int width = StringPixLength(text, g_options_detail_font);
+            widest = width > widest ? width : widest;
+        }
+    }
+    /* the frame's two columns, and one more: a line as wide as its box is broken (UpdateLayout) */
+    const int needed = W8_RESOLUTION_INDENT + W8_RESOLUTION_TEXT + widest + 3 +
+                       (HasScrollBar() ? W8_SCROLL_BAR_W : 0);
+    m_left = m_right - needed < m_field_left ? m_right - needed : m_field_left;
 }
 
 void W8ResolutionList::Open()
@@ -2669,6 +2725,7 @@ void W8ResolutionList::Open()
         (m_bottom - W8_RESOLUTION_LIST_TOP - 2 * W8_RESOLUTION_FRAME) / W8_RESOLUTION_ROW_H;
     m_visible = m_row_count < most ? m_row_count : most;
     m_top = m_bottom - 2 * W8_RESOLUTION_FRAME - m_visible * W8_RESOLUTION_ROW_H;
+    FitWidth();
     m_hover = -1;
     m_hover_part = OUTSIDE;
     m_pressed = OUTSIDE;
@@ -2824,7 +2881,7 @@ void W8ResolutionList::DrawRow(int row, int left, int top, int right)
         }
         left += W8_RESOLUTION_INDENT;
     }
-    const W8ControlsRect bounds = {left + 5, top, right, top + W8_RESOLUTION_ROW_H};
+    const W8ControlsRect bounds = {left + W8_RESOLUTION_TEXT, top, right, top + W8_RESOLUTION_ROW_H};
     m_text.SetFontStateIndex(palette);
     m_text.RenderString(&bounds, text, g_options_detail_font, true, FRAME_BUFFER);
 }
@@ -2906,6 +2963,21 @@ void StartScreenSizeScan(void)
     BeginScreenSizeScan();
 }
 
+/* The page that was open before ReenterOptionsScreen. */
+static void ReopenOptionsPage(void)
+{
+    const int page = g_page_to_reopen;
+    g_page_to_reopen = -1;
+    if (page <= 0 || g_options_screen->m_selected_panel == -1) {
+        return;
+    }
+    W8OptionsPanelSet* set = g_options_screen->m_panel[g_options_screen->m_selected_panel];
+    for (int step = 0; step < page; ++step) {
+        set->Advance();
+    }
+    g_options_screen->m_menu_set->UpdateMenuSet();
+}
+
 /* Panels deleted (leaving the settings): forget the pointers to their children, otherwise
    a new panel at the old address could match g_dropdown.owner. */
 static void ResetDisplaySettingsUi(void)
@@ -2916,41 +2988,21 @@ static void ResetDisplaySettingsUi(void)
     g_view_distance_slider = 0;
 }
 
-bool OptionsDropdownCoversText(const W8OptionsPanel* panel, const W8TextBuffer* text)
-{
-    if (panel != g_dropdown.owner) {
-        return false; /* the list lives only on its own panel */
-    }
-    /* labels are drawn over the panel's children: while the list is open, those that
-       overlap its rows are not drawn */
-    const W8ResolutionList* list = g_dropdown.list;
-    if (list == 0 || !list->m_open) {
-        return false;
-    }
-    const W8ControlsRect& bounds = text->GetLayoutBounds();
-    if (bounds.bottom <= panel->m_bounds.top + list->m_top ||
-        bounds.top >= panel->m_bounds.top + list->m_bottom) {
-        return false;
-    }
-    /* horizontally - the text itself (row width), taking canvas edges into account:
-       labels on the left at the left edge, the list - at the right */
-    int width = static_cast<int>(text->m_maxLineWidth);
-    if (width <= 0) {
-        width = bounds.right - bounds.left; /* not laid out yet - the whole rectangle */
-    }
-    const bool right_aligned = (text->GetLayoutMode() & g_W8TextBufferAlignRight) != 0;
-    int left = right_aligned ? bounds.right - width : bounds.left;
-    int right = right_aligned ? bounds.right : bounds.left + width;
-    const int shift = CanvasAnchorShift(OptionsTextAnchor(text));
-    left += shift;
-    right += shift;
-    const int list_shift = CanvasAnchorShift(W8_ANCHOR_RIGHT) + panel->m_bounds.left;
-    return right > list->m_left + list_shift && left < list->m_right + list_shift;
-}
-
 void W8OptionsPanel::AddDisplaySettings(void)
 {
     DisplayPendingSettings(&g_display_mode_value, &g_display_width, &g_display_height);
+    /* The mode that is on, not the one of the ini: a full-screen size this monitor does not
+       have was opened borderless (OpenRendererWindow). */
+    g_display_mode_value = DisplayModeSetting();
+    if (g_display_mode_value == W8_DISPLAY_WINDOW) {
+        DisplayResolutionSetting(&g_display_width, &g_display_height); /* /WINDOW on the command line */
+    }
+    /* The full-screen key changes only the output, not the setting (VideoFullScreen; it does
+       nothing in borderless). The group shows what is on the screen: a marked row takes no click
+       (StayLatched), so a row marked for a mode that is not on could not be chosen. */
+    if (g_display_mode_value != W8_DISPLAY_BORDERLESS) {
+        g_display_mode_value = VideoIsFullScreen() ? W8_DISPLAY_FULLSCREEN : W8_DISPLAY_WINDOW;
+    }
     CollectScreenSizes();
     memset(&g_dropdown, 0, sizeof(g_dropdown));
     g_dropdown.owner = this;
@@ -2989,24 +3041,12 @@ void W8OptionsPanel::AddDisplaySettings(void)
     UpdateDropdown();
     m_content_top += 30;
 
-    /* "restart needed" - only when the screen aspect ratio changed */
+    /* "not supported by the monitor" */
     W8ControlsRect note_bounds = {m_bounds.left + 20, m_bounds.top + m_content_top, m_bounds.right,
                                   m_bounds.top + m_content_top + 22};
     g_display_note = new W8TextBuffer(&note_bounds, &g_empty_wide_string, g_options_detail_font,
                                       g_W8TextBufferAlignTop | g_W8TextBufferAlignLeft, 4);
     m_text_buffers.Add(g_display_note);
-    /* a choice waiting for a restart (different aspect ratio) - also after reopening
-       the settings */
-    {
-        int pending_w = g_display_width;
-        int pending_h = g_display_height;
-        if (g_display_mode_value == W8_DISPLAY_BORDERLESS) {
-            DisplayDesktopSize(&pending_w, &pending_h);
-        }
-        if (CanvasWidthForOutput(pending_w, pending_h) != g_canvas_w) {
-            SetDisplayNote(RestartNote());
-        }
-    }
     m_content_top += 22;
 }
 
@@ -3053,11 +3093,14 @@ void W8OptionsPanel::Redraw()
     if (redraw_text) {
         for (int index = 0; index < m_text_buffers.GetCount(); ++index) {
             W8TextBuffer* text = *m_text_buffers.GetAt(index);
-            if (OptionsDropdownCoversText(this, text)) {
-                continue; /* mod: under the open resolution list */
-            }
             CanvasDrawScope text_scope(OptionsTextAnchor(text)); /* mod: canvas edge */
             text->RenderToTarget(0, true, FRAME_BUFFER);
+        }
+        /* Mod: the labels are drawn over the panel's children, but the open resolution list is
+           above both: it goes on last. */
+        if (this == g_dropdown.owner && g_dropdown.list != 0) {
+            CanvasDrawScope list_scope(W8_ANCHOR_RIGHT);
+            g_dropdown.list->Redraw(true);
         }
     }
 }
@@ -3357,6 +3400,7 @@ unsigned char OptionsScreenEnter()
         selected = 0;
     }
     g_options_screen->SelectPanel(selected, true);
+    ReopenOptionsPage(); /* mod: back from a change of the screen shape */
     g_options_first_frame = true;
     return 1;
 }

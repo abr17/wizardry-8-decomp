@@ -22,20 +22,18 @@ extern void InvalidateCanvasSideBars(unsigned int flags);
 
 namespace {
 
-/* Widths the prepared files come in, narrow to wide. A file wider than the canvas gives its
-   middle columns. */
-const int kWidestArt = 1708;
-const int kArtWidths[] = {720, 768, 856, 1144, kWidestArt};
+/* Widths the prepared files come in, narrow to wide. */
+const int kWidestArt = W8_CANVAS_MAX_W;
+const int kArtWidths[] = {720, 768, W8_WINDOW_MAX_W, 1144, kWidestArt};
 
-/* Which files may serve a canvas (WideArtFileWidth). */
+/* How the picture for a canvas of any width is made (LoadWideArt). */
 enum WideArtKind {
-    ART_PICTURE, /* a full-screen picture: the widest one, the main art, serves every canvas;
-                    without it the canvas's own or the next wider one */
-    ART_WINGS,   /* the wings' marble: the canvas's own file. The 21:9 and 32:9 ones have a stone
-                    relief in the middle of each wing, and a cut could go through it: other
-                    canvases wider than 16:9 use the widest file, which is plain marble */
-    ART_PIECES,  /* pieces at fixed places: only the canvas's own file */
-    ART_FRAME    /* the HUD's frame over the 3D view (FindWideHudFrame): one file for all */
+    ART_PICTURE,  /* a full-screen picture: the middle columns of the widest file, the main art;
+                     without it of the canvas's own or the next wider one */
+    ART_STRIP,    /* a panel that grows with the canvas (DrawWideStretchStrip): LoadStrip */
+    ART_HUD_GAPS, /* what lies between the parts of the HUD (DrawWideHudGap), cut to its gaps */
+    ART_WINGS,    /* the marble beside a window (WideWings.cpp), composed */
+    ART_HUD_FRAME /* the frame beside a HUD narrower than the canvas (WideWings.cpp), composed */
 };
 
 enum {
@@ -50,6 +48,7 @@ enum {
 struct WideArtEntry {
     char path[WIDE_ART_PATH]; /* original path; empty - the entry is free */
     int width;                /* what the pixels were asked for with; other values - read again */
+    int bar;                  /* the wings only: the width of the bar on each side */
     WideArtKind kind;
     int state;                /* 0 - not searched yet, 1 - pair exists, -1 - none/unsuitable */
     unsigned short* pixels;   /* width x 480 or 0 (unloaded to save memory - will be read again) */
@@ -59,19 +58,19 @@ struct WideArtEntry {
 WideArtEntry s_entries[WIDE_ART_ENTRIES];
 unsigned int s_use_clock;
 bool s_on_canvas;           /* a wide background is currently in the canvas side bars */
-unsigned short* s_overlay;  /* BuildWideFullscreenOverlay buffer (W x 480, permanent) */
+unsigned short* s_overlay;  /* BuildWideFullscreenOverlay buffer, s_overlay_w x 480 */
+int s_overlay_w;            /* the canvas it was made for: W may change while the game runs */
 
-/* Stone wings: the "original" path from which the pair name is built
-   (Data\Wide\WideFrame_768.sti). WideFrame.sti itself does not exist in the game. */
-const char WINGS_PATH[] = "Data\\Wide\\WideFrame.sti";
-/* The same beside an interface window that stops at 16:9 on a wider canvas (CanvasLayoutLeft):
-   the groove and the bevel are at the edges of the 856 window. */
-const char WINDOW_WINGS_PATH[] = "Data\\Wide\\WideFrame856.sti";
+/* Names of the composed pictures in the cache: the marble beside the 640 window, and beside an
+   interface window that stops at 16:9 on a wider canvas (CanvasLayoutLeft); the frame round the
+   world beside a HUD narrower than the canvas (FindWideHudFrame). */
+const char WINGS_NAME[] = "wings";
+const char WINDOW_WINGS_NAME[] = "wings beside a 16:9 window";
+const char HUD_FRAME_NAME[] = "HUD frame";
 /* Carved stone between the edge parts of the main screen's HUD and its middle, which stops at
-   16:9 (DrawWideHudGap). Every piece lies at its own place on the canvas. */
+   16:9 (DrawWideHudGap): with the dragon in the niche beside the log, and with the niche alone. */
 const char HUD_GAPS_PATH[] = "Data\\Wide\\HudGaps.sti";
-/* The frame round the world beside a HUD narrower than the canvas (FindWideHudFrame). */
-const char HUD_FRAME_PATH[] = "Data\\Wide\\HudFrame.sti";
+const char HUD_NICHE_PATH[] = "Data\\Wide\\HudNiche.sti";
 bool s_wings_on;                 /* the wings are currently in the side bars */
 int s_wings_bar;                 /* how wide each painted bar is */
 unsigned int s_wings_clear_count; /* CanvasSideBarsClearCount() at the time of drawing */
@@ -111,7 +110,7 @@ bool MakeWidePath(const char* path, int width, char* out, size_t size)
    (RGB 5:6:5) to the screen format exactly as for the original
    surfaces (black stays 0, the rest 5:5:5 + alpha bit). The file is file_w wide;
    the middle `width` columns of it are kept. */
-unsigned short* LoadWideArtFile(const char* wide_path, int file_w, int width)
+unsigned short* LoadWideArtFile(const char* wide_path, int file_w, int width, int rows = W8_GAME_H)
 {
     char text[200];
     SGPFILENAME name;
@@ -125,13 +124,13 @@ unsigned short* LoadWideArtFile(const char* wide_path, int file_w, int width)
         return 0;
     }
     unsigned short* pixels = 0;
-    if (image->ubBitDepth == 16 && image->usWidth == file_w && image->usHeight == W8_GAME_H &&
+    if (image->ubBitDepth == 16 && image->usWidth == file_w && image->usHeight == rows &&
         (image->fFlags & IMAGE_BITMAPDATA) != 0 && (image->fFlags & IMAGE_COMPRESSED) == 0 &&
         image->p16BPPData != 0) {
         const size_t row_bytes = static_cast<size_t>(width) * sizeof(unsigned short);
         const unsigned short* source = image->p16BPPData + (file_w - width) / 2;
-        pixels = new unsigned short[static_cast<size_t>(width) * W8_GAME_H];
-        for (int y = 0; y < W8_GAME_H; ++y) {
+        pixels = new unsigned short[static_cast<size_t>(width) * rows];
+        for (int y = 0; y < rows; ++y) {
             memcpy(pixels + static_cast<size_t>(y) * width,
                    source + static_cast<size_t>(y) * file_w, row_bytes);
         }
@@ -139,8 +138,8 @@ unsigned short* LoadWideArtFile(const char* wide_path, int file_w, int width)
                   file_w);
     } else {
         _snprintf(text, sizeof(text),
-                  "[WideArt] %s: ignored, need 16-bit %dx%d, file is %d-bit %dx%d", name,
-                  file_w, W8_GAME_H, image->ubBitDepth, image->usWidth, image->usHeight);
+                  "[WideArt] %s: ignored, need 16-bit %dx%d, file is %d-bit %dx%d", name, file_w,
+                  rows, image->ubBitDepth, image->usWidth, image->usHeight);
     }
     text[sizeof(text) - 1] = '\0';
     CanvasLogLine(text);
@@ -148,25 +147,179 @@ unsigned short* LoadWideArtFile(const char* wide_path, int file_w, int width)
     return pixels;
 }
 
-/* The width of the file to try at this step (0, 1, 2...) for a canvas; 0 - no more. */
+/* The width of the file to try at this step (0, 1, 2...) for a canvas; 0 - no more. A strip has only
+   the one that LoadStrip reads. */
 int WideArtFileWidth(WideArtKind kind, int width, int step)
 {
     if (kind == ART_PICTURE && width < kWidestArt && step-- == 0) {
         return kWidestArt;
     }
+    if (kind == ART_STRIP) {
+        return 0;
+    }
     if (step-- == 0) {
         return width;
     }
     const int count = static_cast<int>(sizeof(kArtWidths) / sizeof(kArtWidths[0]));
-    const bool one_file = kind == ART_PIECES || kind == ART_FRAME;
-    for (int index = 0; !one_file && index < count; ++index) {
-        const bool fits = kind != ART_WINGS || width <= W8_WINDOW_MAX_W ||
-                          kArtWidths[index] == kWidestArt;
-        if (kArtWidths[index] > width && fits && step-- == 0) {
+    for (int index = 0; index < count; ++index) {
+        if (kArtWidths[index] > width && step-- == 0) {
             return kArtWidths[index];
         }
     }
     return 0;
+}
+
+/* How visible it is when one pixel stands where the other was: squared difference of the colors,
+   see-through against opaque more than any two colors. */
+int PixelDifference(unsigned short a, unsigned short b)
+{
+    if (a == b) {
+        return 0;
+    }
+    if (a == 0 || b == 0) {
+        return 3 * 32 * 32;
+    }
+    const int red = ((a >> 10) & 0x1f) - ((b >> 10) & 0x1f);
+    const int green = ((a >> 5) & 0x1f) - ((b >> 5) & 0x1f);
+    const int blue = (a & 0x1f) - (b & 0x1f);
+    return red * red + green * green + blue * blue;
+}
+
+/* The line at which the right piece of a picture starts when the picture loses some of its columns:
+   the left piece ends as many columns before the line as are lost. It is the minimum error boundary
+   cut of Efros and Freeman ("Image Quilting for Texture Synthesis and Transfer", SIGGRAPH 2001),
+   found by dynamic programming from the first row to the last, but one line for every number of
+   columns up to `most`, the one with the least difference between the two pieces over all of them.
+   So a picture for a wider canvas is that of a narrower one with new columns at the line, and
+   nothing else in it moves against its own end; a line of its own for each width would leap from
+   one place to another. start: the line's column in each row, one of [first, last]; first must be
+   greater than most. */
+enum { CUT_STEP = 8 /* of the numbers of lost columns every eighth is looked at */ };
+
+void FindCut(const unsigned short* source, int source_w, int rows, int first, int last, int most,
+             int* start)
+{
+    const int lines = last - first + 1;
+    int* cost = new int[static_cast<size_t>(rows) * lines];
+    for (int y = 0; y < rows; ++y) {
+        const unsigned short* row = source + static_cast<size_t>(y) * source_w;
+        int* here = cost + static_cast<size_t>(y) * lines;
+        for (int line = 0; line < lines; ++line) {
+            const int x = first + line;
+            here[line] = 0;
+            for (int lost = CUT_STEP; lost <= most; lost += CUT_STEP) {
+                here[line] += PixelDifference(row[x - 1 - lost], row[x - 1]);
+                here[line] += x < source_w ? PixelDifference(row[x - lost], row[x]) : 0;
+            }
+            if (y > 0) {
+                const int* above = here - lines;
+                int least = above[line];
+                least = line > 0 && above[line - 1] < least ? above[line - 1] : least;
+                least = line + 1 < lines && above[line + 1] < least ? above[line + 1] : least;
+                here[line] += least;
+            }
+        }
+    }
+    /* back up from the cheapest end; of equal ways the straight one */
+    const int* bottom = cost + static_cast<size_t>(rows - 1) * lines;
+    int line = 0;
+    for (int index = 1; index < lines; ++index) {
+        line = bottom[index] < bottom[line] ? index : line;
+    }
+    for (int y = rows - 1; y >= 0; --y) {
+        start[y] = first + line;
+        if (y > 0) {
+            const int* above = cost + static_cast<size_t>(y - 1) * lines;
+            int best = line;
+            best = line > 0 && above[line - 1] < above[best] ? line - 1 : best;
+            best = line + 1 < lines && above[line + 1] < above[best] ? line + 1 : best;
+            line = best;
+        }
+    }
+    delete[] cost;
+}
+
+/* The picture without `remove` columns before the line. */
+void CopyCut(const unsigned short* source, int source_w, int width, int rows, int remove,
+             const int* start, unsigned short* target, int target_w)
+{
+    for (int y = 0; y < rows; ++y) {
+        const unsigned short* row = source + static_cast<size_t>(y) * source_w;
+        unsigned short* out = target + static_cast<size_t>(y) * target_w;
+        const int left = start[y] - remove;
+        memcpy(out, row, static_cast<size_t>(left) * sizeof(*out));
+        memcpy(out + left, row + start[y], static_cast<size_t>(width - start[y]) * sizeof(*out));
+    }
+}
+
+/* The stone of the HUD's gaps for a layout of this width, out of the widest file: rows and places
+   as in MainGameLayout.cpp, kHudGaps. A narrower gap ends earlier. The niche begins at its left
+   end, where its shadow is; the stone of the bottom line and the roof goes on from the part at the
+   canvas's edge and ends where the recess in the middle begins. The dragon keeps its size in the
+   middle of its niche, so the stone before it gets narrower as well; where that is not enough,
+   the niche is empty. */
+struct HudGapBand {
+    int top, rows;
+    int left, right;        /* distance of the gaps from the picture's left and right edge */
+    int right_more;         /* columns the right gap is wider than the left one */
+};
+const HudGapBand kHudGapBands[] = {{358, 92, 128, 128, 0}, /* beside the log */
+                                   {450, 30, 343, 112, 1}, /* the bottom line */
+                                   {0, 18, 176, 176, 0}};  /* the roof */
+enum {
+    HUD_NICHE_SHADOW = 13, /* the shadow at a niche's left end, its columns stay */
+    HUD_DRAGON_W = 272,    /* the dragon's picture in the middle of the widest niche */
+    HUD_DRAGON_GAP = HUD_DRAGON_W + 2 * 16 /* the narrowest gap with room for it: on each side
+                                              more than the shadow */
+};
+
+unsigned short* LoadHudGaps(int width)
+{
+    const int gap = (width - W8_WINDOW_MAX_W) / 2;
+    const int widest = (kWidestArt - W8_WINDOW_MAX_W) / 2;
+    const bool with_dragon = gap >= HUD_DRAGON_GAP;
+    SGPFILENAME name;
+    if (gap <= 0 || !MakeWidePath(with_dragon ? HUD_GAPS_PATH : HUD_NICHE_PATH, kWidestArt, name,
+                                  sizeof(name)) || !FileExists(name)) {
+        return 0;
+    }
+    unsigned short* art = LoadWideArtFile(name, kWidestArt, kWidestArt);
+    if (art == 0) {
+        return 0;
+    }
+    const size_t count = static_cast<size_t>(width) * W8_GAME_H;
+    unsigned short* pixels = new unsigned short[count];
+    memset(pixels, 0, count * sizeof(*pixels));
+    for (int index = 0; index < 3; ++index) {
+        const HudGapBand& band = kHudGapBands[index];
+        for (int side = 0; side < 2; ++side) {
+            const int columns = gap + side * band.right_more;
+            const int remove = widest - gap;
+            const unsigned short* source =
+                art + static_cast<size_t>(band.top) * kWidestArt +
+                (side == 0 ? band.left : kWidestArt - band.right - columns - remove);
+            unsigned short* target = pixels + static_cast<size_t>(band.top) * width +
+                                     (side == 0 ? band.left : width - band.right - columns);
+            if (index == 0 && with_dragon) {
+                const int dragon = (widest - HUD_DRAGON_W) / 2;
+                const int before = remove / 2;
+                int start[W8_GAME_H];
+                const int most = (widest - HUD_DRAGON_GAP) / 2;
+                FindCut(source, kWidestArt, band.rows, HUD_NICHE_SHADOW + most, dragon, most,
+                        start);
+                CopyCut(source, kWidestArt, gap + before, band.rows, before, start, target, width);
+                continue;
+            }
+            const int skipped = index != 0 && side == 1 ? remove : 0;
+            for (int y = 0; y < band.rows; ++y) {
+                memcpy(target + static_cast<size_t>(y) * width,
+                       source + static_cast<size_t>(y) * kWidestArt + skipped,
+                       static_cast<size_t>(columns) * sizeof(*target));
+            }
+        }
+    }
+    delete[] art;
+    return pixels;
 }
 
 /* The see-through pixels beside opaque ones get their color, the alpha bit stays clear (alpha
@@ -195,21 +348,77 @@ void BleedEdges(unsigned short* pixels, int width)
     }
 }
 
-/* Find and read the pair `width` columns wide. */
-unsigned short* LoadWideArt(const char* path, int width, WideArtKind kind)
+/* The marble or the frame for the bars of this width on each side, the middle see-through. */
+unsigned short* ComposeWideArt(int width, int bar, WideArtKind kind)
+{
+    const size_t count = static_cast<size_t>(width) * W8_GAME_H;
+    unsigned short* pixels = new unsigned short[count];
+    memset(pixels, 0, count * sizeof(*pixels));
+    if (!(kind == ART_WINGS ? ComposeWideWings(pixels, width, bar)
+                            : ComposeWideHudFrame(pixels, width, bar))) {
+        delete[] pixels;
+        return 0;
+    }
+    if (kind == ART_HUD_FRAME) {
+        BleedEdges(pixels, width);
+    }
+    return pixels;
+}
+
+/* A panel that grows with the canvas, for one `width` wide. Its file has two layers of 480 rows:
+   first the panel as wide as it gets, without its right end, then that right end at its place there.
+   On a narrower canvas the end lies as many columns further left; it covers what the first layer
+   has there. So a panel that gets wider shows more of the same stone, and nothing in it moves but
+   its end (wiz8-widescreen scripts/art/stretch_panels.py). */
+unsigned short* LoadStrip(const char* path, int width)
+{
+    SGPFILENAME name;
+    if (width > W8_WINDOW_MAX_W || !MakeWidePath(path, W8_WINDOW_MAX_W, name, sizeof(name)) ||
+        !FileExists(name)) {
+        return 0;
+    }
+    unsigned short* panel = LoadWideArtFile(name, W8_WINDOW_MAX_W, W8_WINDOW_MAX_W, 2 * W8_GAME_H);
+    if (panel == 0) {
+        return 0;
+    }
+    const int moved = W8_WINDOW_MAX_W - width;
+    const unsigned short* end = panel + static_cast<size_t>(W8_WINDOW_MAX_W) * W8_GAME_H + moved;
+    unsigned short* pixels = new unsigned short[static_cast<size_t>(width) * W8_GAME_H];
+    for (int y = 0; y < W8_GAME_H; ++y) {
+        const size_t row = static_cast<size_t>(y) * W8_WINDOW_MAX_W;
+        unsigned short* target = pixels + static_cast<size_t>(y) * width;
+        for (int x = 0; x < width; ++x) {
+            target[x] = end[row + x] != 0 ? end[row + x] : panel[row + x];
+        }
+    }
+    delete[] panel;
+    return pixels;
+}
+
+/* Find and read the pair `width` columns wide, or make it (bar: see FindWideArt). */
+unsigned short* LoadWideArt(const char* path, int width, WideArtKind kind, int bar)
 {
     char text[200];
     SGPFILENAME name;
     int file_w;
+    if (kind == ART_WINGS || kind == ART_HUD_FRAME) {
+        return ComposeWideArt(width, bar, kind);
+    }
+    if (kind == ART_HUD_GAPS) {
+        return LoadHudGaps(width);
+    }
+    if (kind == ART_STRIP) {
+        unsigned short* pixels = LoadStrip(path, width);
+        if (pixels != 0) {
+            return pixels;
+        }
+    }
     for (int step = 0; (file_w = WideArtFileWidth(kind, width, step)) != 0; ++step) {
         if (!MakeWidePath(path, file_w, name, sizeof(name)) || !FileExists(name)) {
             continue;
         }
         unsigned short* pixels = LoadWideArtFile(name, file_w, width);
         if (pixels != 0) {
-            if (kind == ART_FRAME) {
-                BleedEdges(pixels, width);
-            }
             return pixels;
         }
     }
@@ -254,7 +463,7 @@ WideArtEntry* FindEntry(const char* path)
             }
             continue;
         }
-        if (_stricmp(entry->path, path) == 0) {
+        if (SameTextAscii(entry->path, path)) {
             return entry;
         }
         if (oldest == 0 || entry->last_use < oldest->last_use) {
@@ -270,26 +479,27 @@ WideArtEntry* FindEntry(const char* path)
     return entry;
 }
 
-/* The pair of `path`, `width` x 480. */
-const unsigned short* FindWideArt(const char* path, int width, WideArtKind kind)
+/* The pair of `path`, `width` x 480. bar: how wide the wings or the frame are on each side. */
+const unsigned short* FindWideArt(const char* path, int width, WideArtKind kind, int bar = 0)
 {
     if (g_canvas_ox <= 0 || path == 0 || strlen(path) >= WIDE_ART_PATH) {
         return 0;
     }
     WideArtEntry* entry = FindEntry(path);
     entry->last_use = ++s_use_clock;
-    if (entry->width != width || entry->kind != kind) {
+    if (entry->width != width || entry->kind != kind || entry->bar != bar) {
         delete[] entry->pixels;
         entry->pixels = 0;
         entry->state = 0;
         entry->width = width;
+        entry->bar = bar;
         entry->kind = kind;
     }
     if (entry->state < 0) {
         return 0;
     }
     if (entry->pixels == 0) {
-        entry->pixels = LoadWideArt(path, width, kind);
+        entry->pixels = LoadWideArt(path, width, kind, bar);
         entry->state = entry->pixels != 0 ? 1 : -1;
         TrimDecoded(entry);
     }
@@ -305,7 +515,7 @@ const unsigned short* FindWideFullscreenArt(const char* path)
 
 const unsigned short* FindWideWingsArt(void)
 {
-    return FindWideArt(WINGS_PATH, g_canvas_w, ART_WINGS);
+    return FindWideArt(WINGS_NAME, g_canvas_w, ART_WINGS, g_canvas_ox);
 }
 
 bool DrawWideFullscreenArt(const char* path)
@@ -394,15 +604,15 @@ int WideSideBar()
     return CanvasWideLayoutActive() ? CanvasLayoutLeft() : g_canvas_ox;
 }
 
-/* Copy the wings image into both side bars, as it is in the file (not darkened). */
+/* Copy the wings image into both side bars, as it is composed (not darkened). */
 void PaintWideSideWings()
 {
     const int bar = WideSideBar();
     const unsigned short* pixels =
-        CanvasWideLayoutActive() ? FindWideArt(WINDOW_WINGS_PATH, g_canvas_w, ART_WINGS)
+        CanvasWideLayoutActive() ? FindWideArt(WINDOW_WINGS_NAME, g_canvas_w, ART_WINGS, bar)
                                  : FindWideWingsArt();
     if (pixels == 0) {
-        return; /* no wings file for this width - black margins, as before */
+        return; /* no marble - black margins */
     }
     unsigned int pitch = 0;
     unsigned char* surface = static_cast<unsigned char*>(LockPrimarySurfaceFull(&pitch));
@@ -597,22 +807,20 @@ static bool BlitArtPiece(const unsigned short* pixels, int art_width, int src_le
 bool DrawWideArtPiece(const char* path, int art_width, int src_left, int src_top, int width,
                       int height, int dst_left, int dst_top)
 {
-    /* Its pieces lie at fixed places of the image: only a file made for this width. */
-    return BlitArtPiece(FindWideArt(path, art_width, ART_PIECES), art_width, src_left, src_top,
+    return BlitArtPiece(FindWideArt(path, art_width, ART_PICTURE), art_width, src_left, src_top,
                         width, height, dst_left, dst_top);
 }
 
 bool DrawWideHudGap(int src_left, int top, int width, int height, int dst_left)
 {
-    /* Like the wings: the file of this very width, else the middle of the plain widest one. */
     const int layout_w = W8_GAME_W + 2 * CanvasLayoutOx();
-    return BlitArtPiece(FindWideArt(HUD_GAPS_PATH, layout_w, ART_WINGS), layout_w, src_left, top,
-                        width, height, dst_left, top);
+    return BlitArtPiece(FindWideArt(HUD_GAPS_PATH, layout_w, ART_HUD_GAPS), layout_w, src_left,
+                        top, width, height, dst_left, top);
 }
 
 const unsigned short* FindWideHudFrame(void)
 {
-    return FindWideArt(HUD_FRAME_PATH, W8_CANVAS_MAX_W, ART_FRAME);
+    return FindWideArt(HUD_FRAME_NAME, g_canvas_w, ART_HUD_FRAME, g_canvas_ox);
 }
 
 bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, int width,
@@ -628,7 +836,7 @@ bool DrawWideStretchStrip(int object, int frame, int image, int left, int top, i
     /* The strip is made for the width of the layout it is drawn in, and drawn from its left. */
     const int layout_w = W8_GAME_W + 2 * CanvasHudOx();
     const int layout_left = CanvasHudLeft();
-    const unsigned short* pixels = FindWideArt(path, layout_w, ART_PIECES);
+    const unsigned short* pixels = FindWideArt(path, layout_w, ART_STRIP);
     if (pixels == 0) {
         return false;
     }
@@ -684,8 +892,14 @@ const unsigned short* BuildWideFullscreenOverlay(const char* path)
     /* Own copy: the cache pixels may be unloaded by the next lookup,
        while the camp layer lives longer. */
     size_t count = static_cast<size_t>(g_canvas_w) * W8_GAME_H;
-    if (s_overlay == 0) {
+    if (s_overlay_w != g_canvas_w) {
+        /* The layer made from the old one is gone: the camp builds a new one each time. */
+        delete[] s_overlay;
         s_overlay = new unsigned short[count];
+        s_overlay_w = s_overlay != 0 ? g_canvas_w : 0;
+    }
+    if (s_overlay == 0) {
+        return 0; /* no memory: the original's 640x480 picture */
     }
     memcpy(s_overlay, wide, count * sizeof(unsigned short));
     return s_overlay;

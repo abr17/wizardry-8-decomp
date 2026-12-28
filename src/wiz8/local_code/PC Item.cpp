@@ -73,6 +73,9 @@
 #include <wchar.h>
 #include "wiz8/layouts/game_status.h"
 #include "wiz8/local_screens/Screens.h"
+#include "wiz8/engine_code/GameData.h" /* mod: GetCameraPosition */
+#include "wiz8/engine_code/Octree.h" /* mod: SettleToGround */
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
 
 /* Items of equipment class four are priced and carried by the bundle rather
    than singly, so a stack of them divides its bundle value out - rounding up,
@@ -1671,11 +1674,24 @@ static void DropUnstoredCharacterItem(W8ItemInstance* item)
     CopyItemInstance(&g_status.item_in_hand, item, 0, true);
     if ((g_item_records[g_status.item_in_hand.iItemNo].flags & W8_ITEM_FLAG_NO_DISCARD) == 0) {
         DropHeldItem(0);
-    } else {
+    } else if (!was_in_cursor) {
         ShowNoticeLine(gppStringList[0x4ef], 0, true, false);
     }
     if (was_in_cursor) {
-        g_status.item_in_hand = saved_hand;
+        /* Mod fix (original's bug, always on): the original copies the old item back over the
+           hand and leaves item_in_cursor false. That destroys a newcomer still in the hand (one
+           that may not be discarded, or no free spot for it), and the old item is held unseen
+           until the next item taken into the hand asserts (CopyItemInstance, 3560). Here the
+           newcomer goes to the ground at the party and the old item is taken back the usual
+           way. */
+        if (g_status.item_in_hand.iItemNo != -1) {
+            srVector3T<float> position;
+            GetCameraPosition(&position);
+            position.y = g_octree->SettleToGround(&position, 0, 1, 250.0f) + 125.0f;
+            CreateWorldItem(&g_status.item_in_hand, &position,
+                            W8_ITEM_ENTITY_PULSE | W8_ITEM_ENTITY_ROTATE, true);
+        }
+        CopyItemInstance(&g_status.item_in_hand, &saved_hand, 0, true);
     }
 }
 
@@ -1683,8 +1699,10 @@ static void DropUnstoredCharacterItem(W8ItemInstance* item)
    to its slot stays with the body unless the binding was announced, the slot
    has no cursor icon, or the character is dead. What the pool cannot take is
    parked in the held-item display - the previous contents are restored after
-   the drop-or-refuse handling - and announced. Bug: the backpack loop reads
-   the equipment row's item id. */
+   the drop-or-refuse handling - and announced. Mod fix (original's bug, always
+   on): the original's backpack loop reads the equipment row's item id
+   (0x0052251d); the first loop has just emptied that row, so a dead companion's
+   whole backpack was lost. */
 // FUNCTION: WIZ8 0x005223a0
 void StashDepartingCharacterItems(W8Character* character)
 {
@@ -1705,7 +1723,7 @@ void StashDepartingCharacterItems(W8Character* character)
 
     for (int slot = 0; slot < 8; ++slot) {
         W8ItemInstance* item = &character->backpack[slot];
-        item_id = character->EquippedItem[slot].iItemNo;
+        item_id = item->iItemNo; /* Mod fix: was EquippedItem[slot] */
         if (item_id != -1 && !AddItemToParty(item, false, false)) {
             DropUnstoredCharacterItem(item);
             ShowNoticef(W8_FONT_PALETTE_RED, gppStringList[0x7d3], &g_item_records[item_id]);
@@ -2418,10 +2436,12 @@ int CountItemOnCharacter(W8Character* character, int item_id, W8ItemInstance** f
     if (include_backpack != 0) {
         for (slot = 0; slot < 8; ++slot) {
             if (character->backpack[slot].iItemNo == item_id) {
-                /* Bug: this counts the equipped slot with the same index. */
-                total += character->EquippedItem[slot].stack_count == 0
-                             ? 1
-                             : character->EquippedItem[slot].stack_count;
+                /* Bug: this counts the equipped slot with the same index. Mod fix
+                   (OriginalFixes): with the switch on, the item's own stack. */
+                const W8ItemInstance* counted = ExperimentalOriginalFixesEnabled()
+                                                    ? &character->backpack[slot]
+                                                    : &character->EquippedItem[slot];
+                total += counted->stack_count == 0 ? 1 : counted->stack_count;
                 if (first != 0 && *first == 0) {
                     *first = &character->backpack[slot];
                 }

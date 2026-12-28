@@ -985,6 +985,23 @@ bool W8Navigator::UpdateLinkedPosition()
     return true;
 }
 
+/* Mod fix (original's bug, always on), for AdjustPosition below: whether a walker with no floor
+   straight under him only crosses a seam in the floor. He does when the level's own walk grid is
+   open from here to one grid cell further in the direction of the step: walkable, active, at a
+   matching height. At a ledge, and at the shaft of a lift that is away, that way is closed. */
+static bool CrossesFloorSeam(const srVector3T<float>* current, const srVector3T<float>* previous)
+{
+    W8PathingService* pathing = g_octree->pathing;
+    srVector3T<float> ahead = *current - *previous;
+    ahead.y = 0.0f;
+    if (pathing == 0 || (ahead.x == 0.0f && ahead.z == 0.0f)) {
+        return false;
+    }
+    ahead.SetLength(pathing->grid_scale);
+    ahead += *current;
+    return pathing->TestWaypointSpan(current, &ahead, false, true);
+}
+
 // FUNCTION: WIZ8 0x00454440
 srVector3T<float>* W8Navigator::AdjustPosition(srVector3T<float>* result,
                                                const srVector3T<float>* current,
@@ -1007,6 +1024,24 @@ srVector3T<float>* W8Navigator::AdjustPosition(srVector3T<float>* result,
         probe.y += g_world_scale;
         bool hit;
         float ground = g_octree->SettleToGround(&probe, &hit, 1, 500.0f);
+        /* Mod fix (original's bug, always on): the original looks for the floor with one ray, and
+           where it finds none (or only one 1500 units down) it takes the walker's speed and puts
+           him back. The ray also falls through a seam between two pieces of the level: on
+           Ascension Peak a ramp ends about 8 units short of its landing. The first step from rest
+           is acceleration * frame time squared: 10 units at 30 frames per second, 2.5 at 60, 0.02
+           at 600. So the higher the frame rate, the longer Bela stands at that seam. The published
+           way asks the walk mesh where an agent may stand, not a ray against the scene (Recast /
+           Detour; Unity's NavMesh agents are "moved and constrained to NavMesh"). The walk mesh of
+           this game is its path grid: where that goes on, the walker keeps his speed and height
+           and steps over. */
+        if ((!hit || NAVIGATOR_MAXIMUM_DROP < current->y - ground) &&
+            CrossesFloorSeam(current, previous)) {
+            movement.position_adjusted = false;
+            movement.vertical_velocity = 0.0f;
+            position_dirty = false;
+            *result = *current;
+            return result;
+        }
         if (hit) {
             if (g_octree->current_prop < 0) {
                 movement.position_adjusted = false;
@@ -1976,6 +2011,14 @@ void W8Navigator::CollectGroupNavigators(W8GrowableVector<W8Navigator*>* navigat
 
     monster_info = MonsterGetScriptPartByLocationIndex(
         MonsterGetIndexByLocationID(0xe7b, NAVIGATOR_CPP, movement.location_id, true));
+    /* Mod fix (original's bug, always on): a monster leaves its group the moment it starts to die
+       (RemoveMonster stores group id 0), but its navigator still runs. The original then looks
+       group 0 up, and the failed assert ends the game: "GroupIndex: ID 0 not found (...
+       Navigator.cpp line 3708)". A monster without a group has no fellows to collect; the
+       original itself makes this test before one of its six calls (SetNavigatorLinkMode). */
+    if (monster_info->monster_group_id == 0) {
+        return;
+    }
     group = GetMonsterGroupByListIndex(
         GetMonsterGroupIndexByID(0xe7c, NAVIGATOR_CPP, monster_info->monster_group_id, true));
 

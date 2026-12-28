@@ -68,6 +68,7 @@
 #include "wiz8/geometry.h"
 #include "wiz8/local_code/Noise.h"
 #include "wiz8/local_code/Sight.h"
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
 #include "soundman.h"
 
 #define MAGIC_EFFECTS_CPP "C:\\Projects\\Wizardry 8\\Local Code\\Magic Effects.cpp"
@@ -3078,7 +3079,13 @@ void TickCombatEffectSlots(W8EffectSlot* effect_slots, W8CombatSlot* target)
                             duration =
                                 RollEffectDuration(duration_scale, power, duration_base, percent);
                             condition_turns = duration;
-                            ReduceMagnitudeByResistance(&condition_turns, target,
+                            /* Mod fix (original's bug, OriginalFixes): the original passes the
+                               whole party (iChar -1) here, so the resistance and the level come
+                               from the memory before the first character. */
+                            ReduceMagnitudeByResistance(&condition_turns,
+                                                        ExperimentalOriginalFixesEnabled()
+                                                            ? &char_target
+                                                            : target,
                                                         g_spell_records[W8_SPELL_TOXIC_CLOUD].realm,
                                                         difficulty);
                             if (condition_turns != 0) {

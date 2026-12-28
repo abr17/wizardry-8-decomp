@@ -851,6 +851,40 @@ void HandleFactChange(W8FactId fact_id, unsigned char value)
     }
 }
 
+/* Mod fix (original's bug, always on): the last fight could end with the controls locked for good.
+   When the Dark Savant dies HandleScriptedNpcDeath locks them, and in the ending with Phoonzang
+   only Phoonzang's closing speech opens them again. QueueNpcScriptNotice silently drops the speech
+   when he is dead, asleep, paralyzed or unconscious (0x0056c5e0), and the original asks only
+   whether he is dead already. Here he is made ready to speak: a Phoonzang who is dying, or
+   hostile and so about to be killed with the Savant's other allies, counts as dead, which is
+   the original's own way without him (the party goes to the book by itself); one who is out of
+   his senses comes round, as Rodan and Drazic do before they talk (BeginNpcDialogueInternal). */
+static void PreparePhoonzangsSpeech(void)
+{
+    W8NpcState* phoonzang = GetNpcStateByKind(W8_NPC_PHOONZANG);
+    W8MonsterInfo* monster_info;
+    int condition;
+
+    if (g_status.endgame2_queued != 0 || g_status.endgame3_queued == 0 || phoonzang == 0 ||
+        phoonzang->spawned != 0) {
+        return;
+    }
+    monster_info = GetNpcMonsterInfo(phoonzang);
+    if (monster_info == 0 || monster_info->p3D == 0) {
+        return;
+    }
+    if (monster_info->hp_current == 0 || monster_info->p3D->IsDying() ||
+        (monster_info->fActive && monster_info->ubDisposition == W8_DISPOSITION_HOSTILE)) {
+        phoonzang->spawned = 1;
+        return;
+    }
+    for (condition = W8_CONDITION_ASLEEP; condition < W8_CONDITION_DEAD; ++condition) {
+        if (monster_info->uiCondition[condition] != 0) {
+            ClearMonsterCondition(monster_info->location_id, static_cast<W8Condition>(condition));
+        }
+    }
+}
+
 // FUNCTION: WIZ8 0x00508d70
 void HandleScriptedNpcDeath(unsigned int monster_list_index)
 {
@@ -923,6 +957,7 @@ void HandleScriptedNpcDeath(unsigned int monster_list_index)
                                 g_character_event_no_flags, g_character_event_full_volume);
         }
     }
+    PreparePhoonzangsSpeech(); /* Mod fix: not in the original */
     if (g_status.endgame2_queued != 0 ||
         (g_status.endgame3_queued != 0 && FindNpcOfKind(W8_NPC_PHOONZANG) != 0)) {
         QueueNpcMessageLine(W8_NPC_MSG_TURN_TO_BOOK, 0);

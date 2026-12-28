@@ -171,6 +171,9 @@ void GameLoop(void)
         /* Mod (wide canvas): the wide background of the previous screen (level loading,
            death, ending...) must not remain in the side bars of the new one. */
         ReleaseWideFullscreenArt();
+        /* Mod: a screen shape chosen in the settings. Here no screen is alive: the last one has
+           taken its controls down and the next lays itself out for the canvas it finds. */
+        VideoApplyWaitingDisplaySettings();
         if (!g_screen_handlers[state].enter()) {
             g_current_screen_state.id = W8_SCREEN_NONE;
             gfProgramIsRunning = 0;

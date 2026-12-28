@@ -482,6 +482,18 @@ void W8MonsterInfoDialog::DestroyControls()
 // FUNCTION: WIZ8 0x005d6080
 void W8MonsterInfoDialog::Draw()
 {
+    /* Mod fix (original's bug, always on): the monster can vanish while its window is open (one
+       that teleports away). The original looks it up at every redraw, and the failed assert ends
+       the game: "MonsterIndex: ID ... not found (... MonsterInfoDialog.cpp line 497)". Close the
+       window instead (ProcessInput returns m_keep_open). Nothing is left to draw: in the hybrid
+       DrawDialog's second call (0x005dc890) is the original base Draw, which would otherwise
+       create the controls of a window not drawn yet and fail in PopulateText the same way. */
+    if (MonsterGetIndexByLocationID(0x1f1, MONSTER_INFO_DIALOG_CPP, m_location_id, false) ==
+        0xffffffff) {
+        m_dirty_flags &= ~W8_DIALOG_DIRTY_REDRAW;
+        m_keep_open = false;
+        return;
+    }
     if ((m_dirty_flags & W8_DIALOG_DIRTY_REDRAW) != 0) {
         if (!m_initialized) {
             CreateControls();

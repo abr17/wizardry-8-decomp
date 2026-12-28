@@ -833,6 +833,15 @@ void DestroyUngroupedMonsters(void)
         if (monster_info->monster_group_id == 0) {
             W8Monster* monster = monster_info->p3D;
 
+            /* Mod fix (original's bug, always on): a monster drops its loot at the end of its
+               death animation (UpdateMonsters, cycle 0x15), but it is without a group from the
+               start of it. A save, a rest or leaving the level in between destroyed it here with
+               everything it carried. Finish its death first, the way the original does. */
+            if (monster != 0 && (monster->runtime_flags & W8_MONSTER_REMOVE_AFTER_FADE) == 0 &&
+                monster->IsDying()) {
+                HandleScriptedNpcDeath(index);
+                DropMonsterLoot(monster_info, -1);
+            }
             if (monster != 0) {
                 if ((monster->runtime_flags & W8_MONSTER_REMOVE_AFTER_FADE) != 0 &&
                     monster->removal_state != W8_MONSTER_REMOVAL_NONE) {
@@ -1085,6 +1094,26 @@ bool AnyMonsterDying(void)
     for (index = 0; index < PLLength(gXStatus.plsMonsterList); ++index) {
         monster_info = MonsterGetScriptPartByLocationIndex(index);
         if (monster_info != 0 && monster_info->p3D->IsDying()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Mod fix (original's bug, always on; not an original function): the monster whose death plays
+   the ending (record 0x234) is still in its death animation. HandleScriptedNpcDeath queues the
+   ending's scenes in memory only, so a save made now would hold a game that can never end. */
+bool EndingDeathPending(void)
+{
+    unsigned int index;
+
+    for (index = 0; index < PLLength(gXStatus.plsMonsterList); ++index) {
+        W8MonsterInfo* monster_info = MonsterGetScriptPartByLocationIndex(index);
+        W8MonsterRecord* record = GetMonsterDataForInfo(monster_info);
+
+        if (record != 0 && record->record_id == 0x234 && monster_info->p3D != 0 &&
+            (monster_info->p3D->runtime_flags & W8_MONSTER_REMOVE_AFTER_FADE) == 0 &&
+            monster_info->p3D->IsDying()) {
             return true;
         }
     }

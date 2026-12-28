@@ -453,6 +453,16 @@ BOOLEAN FileRead(HWFILE hFile, PTR pDest, UINT32 uiBytesToRead, UINT32* puiBytes
 //		08Dec97:ARM		-> return FALSE if dwNumBytesToWrite != dwNumBytesWritten
 //		9 Feb 98	DEF - modified to work with the library system
 
+/* Mod fix (original's bug, always on): the save code looks at the result of almost no write, so
+   a full disk went unnoticed. The failures are counted here, and SaveGame compares the count
+   before and after (LoadSaveGame.cpp). */
+static UINT32 guiFileWriteFailures = 0;
+
+UINT32 FileWriteFailures(void)
+{
+    return guiFileWriteFailures;
+}
+
 // FUNCTION: WIZ8 0x00404FB0
 BOOLEAN FileWrite(HWFILE hFile, PTR pDest, UINT32 uiBytesToWrite, UINT32* puiBytesWritten)
 {
@@ -475,6 +485,8 @@ BOOLEAN FileWrite(HWFILE hFile, PTR pDest, UINT32 uiBytesToWrite, UINT32* puiByt
 
         if (dwNumBytesToWrite != dwNumBytesWritten)
             fRet = FALSE;
+        if (!fRet)
+            guiFileWriteFailures++; /* Mod fix */
 
         if (puiBytesWritten)
             *puiBytesWritten = (UINT32)dwNumBytesWritten;

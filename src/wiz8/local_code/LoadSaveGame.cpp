@@ -257,6 +257,58 @@ void FillCurrentSaveSlot(W8SaveSlot* slot)
     slot->version_patch = 4;
 }
 
+/* Mod fix (original's bug, always on): is a save file whole enough to be loaded? The original
+   never asks. A save cut short (a full disk, a crash or a power cut while saving) made LoadGame
+   fail or read past the end, and the please-wait screen then closes the game (assertion
+   "fVerify"); an empty file also hid every save that Windows lists after it, because the
+   chunk reader keeps the refused file open and can open no other. A save is a RIFF group: a
+   ten byte head (tag, grouped, at end, extent), the number of children, the children one
+   after another. Whole means: each child lies inside the file and the game status (GSTA) is
+   among them. */
+static bool IsSaveFileWhole(const char* path)
+{
+    unsigned char head[14];
+    DWORD transferred;
+    DWORD size;
+    DWORD position = sizeof(head);
+    bool whole = false;
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    size = GetFileSize(file, 0);
+    if (size != INVALID_FILE_SIZE && ReadFile(file, head, sizeof(head), &transferred, 0) &&
+        transferred == sizeof(head) && memcmp(head, "RIFF", 4) == 0) {
+        int remaining;
+
+        memcpy(&remaining, head + 10, sizeof(remaining));
+        for (; remaining > 0; --remaining) {
+            unsigned int extent;
+
+            if (SetFilePointer(file, position, 0, FILE_BEGIN) != position ||
+                !ReadFile(file, head, 10, &transferred, 0) || transferred != 10) {
+                break;
+            }
+            position += 10;
+            memcpy(&extent, head + 6, sizeof(extent));
+            /* No section has the tag 0 (OpenChunk's own assertion): it is what a power cut
+               leaves, a file of the right length whose end was never written. */
+            if (extent > size - position || memcmp(head, "\0\0\0\0", 4) == 0) {
+                break;
+            }
+            position += extent;
+            if (memcmp(head, "GSTA", 4) == 0 && head[5] == 0) {
+                whole = true;
+            }
+        }
+        whole = whole && remaining == 0;
+    }
+    CloseHandle(file);
+    return whole;
+}
+
 // FUNCTION: WIZ8 0x00511e70
 bool EnumerateSaveSlots(W8GrowableVector<W8SaveSlot*>* slots)
 {
@@ -273,6 +325,7 @@ bool EnumerateSaveSlots(W8GrowableVector<W8SaveSlot*>* slots)
         do {
             sprintf(path, "%s\\%s", "Saves", find_data.cFileName);
             if (strcmp(path, "Saves\\CurrentGame.SAV") != 0 && strlen(find_data.cFileName) < 64 &&
+                IsSaveFileWhole(path) && /* Mod fix: not in the original */
                 chunks.OpenRead(path)) {
                 W8SaveSlot* slot = new W8SaveSlot;
                 slot->screenshot.capture_result = 0;
@@ -310,7 +363,9 @@ bool EnumerateSaveSlots(W8GrowableVector<W8SaveSlot*>* slots)
                         *extension = 0;
                     }
                     find_data.cFileName[63] = 0;
-                    swprintf(slot->name, L"%hs", find_data.cFileName);
+                    /* The original's own swprintf(L"%hs"), reached through its helper: this
+                       function runs in the patch's DLL. */
+                    wcscpy(slot->name, ConvertStringToWide(find_data.cFileName));
                     FileTimeToLocalFileTime(&find_data.ftLastWriteTime, &slot->local_write_time);
                     FileTimeToSystemTime(&slot->local_write_time, &slot->timestamp);
                     slot->level_id = status.current_level;
@@ -378,6 +433,102 @@ int GetSaveGameLevel(const char* slot_name)
    Saves\CurrentGame.SAV through ReadSaveChunks. The NPCI section is the only
    writer whose failure aborts the whole save; a failed header write leaves the
    file open and returns zero. */
+/* Mod fix (original's bug, always on): the original writes the new save over the old one, in the
+   same file, and looks at no write's result. A full disk, a crash or a power cut in between
+   leaves a file without its contents in the place of the only save. Here the new save goes to
+   a file of its own, every write is checked (FileWriteFailures), and only a complete file takes
+   the slot's name: write to a new file, then replace the original with it, as Microsoft advises
+   for documents (https://learn.microsoft.com/en-us/windows/win32/fileio/deprecation-of-txf). On
+   a failure the old save stays as it was and the caller shows the game's own "save failed". */
+
+/* Clears a file's read-only mark. Like the other Win32 calls in the save functions this stands
+   for a C library call of the original (_access with _chmod here, _stricmp and rename below):
+   these functions run in the patch's DLL, whose own C library is not initialized. */
+static void ClearReadOnlyMark(const char* path)
+{
+    DWORD attributes = GetFileAttributesA(path);
+
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY)) {
+        SetFileAttributesA(path, attributes & ~FILE_ATTRIBUTE_READONLY);
+    }
+}
+
+/* A virus scanner may hold a file for a moment after it was closed, so the steps below are tried
+   again, as often and with the same pause as in Chromium's writer of important files
+   (kReplaceRetries and kReplacePauseInterval in base/files/important_file_writer.cc). */
+static const int g_save_file_retries = 5;
+static const DWORD g_save_file_pause_ms = 100;
+
+/* Opens a save file that exists. FileOpen shares its files with nobody, so it fails as long as
+   another program has the file. */
+static bool OpenExistingSaveFile(W8Chunk* chunk, bool (W8Chunk::*open)(char*), const char* path)
+{
+    for (int attempt = 0; attempt <= g_save_file_retries; ++attempt) {
+        if (attempt != 0) {
+            Sleep(g_save_file_pause_ms);
+        }
+        if ((chunk->*open)(const_cast<char*>(path))) {
+            return true;
+        }
+        if (chunk->m_hFile != 0) { /* open, but not a save */
+            FileClose(chunk->m_hFile);
+            chunk->m_hFile = 0;
+            return false;
+        }
+    }
+    return false;
+}
+
+/* Puts a finished save in its slot. The data must be on the disk before the name moves
+   (FlushFileBuffers), or a power cut could leave the new name with no contents. */
+static bool ReplaceSaveFile(const char* finished, const char* path)
+{
+    bool flushed = false;
+
+    for (int attempt = 0; attempt <= g_save_file_retries; ++attempt) {
+        if (attempt != 0) {
+            Sleep(g_save_file_pause_ms);
+        }
+        if (!flushed) {
+            HANDLE file = CreateFileA(finished, GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+
+            if (file == INVALID_HANDLE_VALUE) {
+                continue;
+            }
+            flushed = FlushFileBuffers(file) != 0;
+            CloseHandle(file);
+            if (!flushed) {
+                return false;
+            }
+        }
+        if (MoveFileExA(finished, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A save written over an old one keeps the old file's creation time, and the game records that
+   time in an iron man save. The new file gets it before the record is made. */
+static void CopyFileCreationTime(const char* from, const char* to)
+{
+    WIN32_FILE_ATTRIBUTE_DATA old_file;
+    HANDLE file;
+
+    if (!GetFileAttributesExA(from, GetFileExInfoStandard, &old_file)) {
+        return;
+    }
+    file = CreateFileA(to, FILE_WRITE_ATTRIBUTES,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL, 0);
+    if (file != INVALID_HANDLE_VALUE) {
+        SetFileTime(file, &old_file.ftCreationTime, 0, 0);
+        CloseHandle(file);
+    }
+}
+
 // FUNCTION: WIZ8 0x005123F0
 bool SaveGame(const char* name, W8SaveScreenshot* screenshot)
 {
@@ -397,16 +548,34 @@ bool SaveGame(const char* name, W8SaveScreenshot* screenshot)
     int version_patch;
     int region;
     unsigned int index;
+    char unfinished[260]; /* Mod fix: the new save until it is complete */
+    unsigned int write_failures = FileWriteFailures();
 
     sprintf(path, "%s\\%s.%s", "Saves", name, g_save_extension);
-    if (_access(path, 2) != 0 && errno == EACCES) {
-        _chmod(path, _S_IREAD | _S_IWRITE);
-    }
-    if (!chunks.OpenWrite(path)) {
+    sprintf(unfinished, "%s\\%s.%s", "Saves", name, "TMP");
+    ClearReadOnlyMark(path);
+    if (!chunks.OpenWrite(unfinished)) { /* Mod fix: was path */
         return false;
     }
-    if (_stricmp(name, "CurrentGame") != 0 &&
-        current_game.OpenRead("Saves\\CurrentGame.SAV") != 0) {
+    CopyFileCreationTime(path, unfinished);
+    if (lstrcmpiA(name, "CurrentGame") != 0 &&
+        GetFileAttributesA("Saves\\CurrentGame.SAV") != INVALID_FILE_ATTRIBUTES) {
+        /* Mod fix: when the file with the other levels cannot be opened, the original saves
+           without them. */
+        bool usable = OpenExistingSaveFile(&current_game, &W8Chunk::OpenRead,
+                                           "Saves\\CurrentGame.SAV");
+
+        /* Mod fix: SaveLevelStatus could not write a level that the party has left. A save with
+           that level must not take the place of a good one. */
+        if (usable && current_game.CurrentChunkAtEnd()) {
+            current_game.Close();
+            usable = false;
+        }
+        if (!usable) {
+            chunks.Close();
+            DeleteFileA(unfinished);
+            return false;
+        }
         ReadSaveChunks(&current_game, &chunks);
         current_game.Close();
     }
@@ -477,6 +646,8 @@ bool SaveGame(const char* name, W8SaveScreenshot* screenshot)
     chunks.OpenChunk(0x4943504e, 0); /* NPCI */
     if (SaveNpcDialogueTranscript(chunks.m_hFile) == 0) {
         chunks.ReleaseCurrentChunk();
+        chunks.Close(); /* Mod fix: the original leaves the file open and the save broken */
+        DeleteFileA(unfinished);
         return false;
     }
     chunks.ReleaseCurrentChunk();
@@ -498,9 +669,15 @@ bool SaveGame(const char* name, W8SaveScreenshot* screenshot)
         chunks.ReleaseCurrentChunk();
     }
     if (!SaveStatusHeader(&chunks)) {
+        chunks.Close(); /* Mod fix: the original leaves the file open and the save broken */
+        DeleteFileA(unfinished);
         return false;
     }
     chunks.Close();
+    if (FileWriteFailures() != write_failures || !ReplaceSaveFile(unfinished, path)) {
+        DeleteFileA(unfinished);
+        return false;
+    }
     return true;
 }
 
@@ -587,23 +764,51 @@ bool SaveLevelStatus(const char* path)
     bool opened;
     bool result = false;
 
-    if (!chunk.OpenReadWrite(const_cast<char*>(path))) {
+    /* Mod fix: the original tries each open once, and loses the level when another program has
+       the file at that moment. */
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
         opened = chunk.OpenWrite(const_cast<char*>(path));
+    } else if (!OpenExistingSaveFile(&chunk, &W8Chunk::OpenReadWrite, path)) {
+        opened = false;
     } else {
         unsigned int empty_percent;
 
         MeasureLevelStatusChunks(&chunk, g_status.current_level, &empty_percent);
         chunk.Close();
-        if (empty_percent > 0x32 && _stricmp(path, "Saves\\CurrentGame.SAV") == 0) {
-            SaveGame("CleanUp", 0);
-            FileDelete("Saves\\CurrentGame.SAV");
-            rename("Saves\\CleanUp.SAV", "Saves\\CurrentGame.SAV");
-            return false;
+        if (empty_percent > 0x32 && lstrcmpiA(path, "Saves\\CurrentGame.SAV") == 0) {
+            /* Mod fix (original's bug, always on): this runs while the party leaves a level.
+               pending_move_location then holds the place it is going to (the Set Portal and
+               Return to Portal spells), but SaveGame writes the camera's present place into the
+               same field, and the party lands at the old level's coordinates in the new level.
+               Whether it happens depends on the size of the current game's file, so it looked
+               random. The destination is kept over the save. */
+            W8WorldCameraState destination = g_status.pending_move_location;
+            bool cleaned = SaveGame("CleanUp", 0);
+
+            g_status.pending_move_location = destination;
+            /* Mod fix: the original deletes the current game first, even when the new file
+               failed, and does not look whether the new one took its place. Without a new file
+               the level is added to the old one below, as in every other case. */
+            if (cleaned) {
+                if (ReplaceSaveFile("Saves\\CleanUp.SAV", "Saves\\CurrentGame.SAV")) {
+                    return false;
+                }
+                DeleteFileA("Saves\\CleanUp.SAV");
+            }
         }
-        opened = chunk.OpenAppend(const_cast<char*>(path));
+        opened = OpenExistingSaveFile(&chunk, &W8Chunk::OpenAppend, path);
     }
     if (opened) {
+        unsigned int write_failures = FileWriteFailures();
+
         result = SaveStatusHeader(&chunk);
+        /* Mod fix: the original does not notice a full disk here, and the next save carried the
+           damaged level into the slot. The file itself gets the mark, in the "at end" byte of
+           its root section, which nothing else uses: a load or a new game replaces the file,
+           and until then SaveGame refuses. */
+        if (FileWriteFailures() != write_failures) {
+            chunk.SetCurrentChunkAtEnd();
+        }
         chunk.Close();
     }
     return result;
@@ -1945,7 +2150,13 @@ bool FindStartupQuickSave(char* slot_name)
         if (handle) {
             GetFileManFileTime(handle, &creation_time, &access_time, &write_time);
             FileClose(handle);
-            if (slot > 1) {
+            /* Mod fix (original's bug, always on): a broken quick save is passed over. */
+            if (!IsSaveFileWhole(slot_name)) {
+                continue;
+            }
+            /* Mod fix: was "slot > 1", which compares with a time that was never set when
+               the first slot is missing. */
+            if (newest_slot > 0) {
                 if (CompareSGPFileTimes(&write_time, &newest_write_time) > 0) {
                     newest_write_time = write_time;
                     newest_slot = slot;
@@ -1961,7 +2172,7 @@ bool FindStartupQuickSave(char* slot_name)
         return true;
     }
     sprintf(path, "%s\\%s.%s", "Saves", "Quick", g_save_extension);
-    if (FileExists(path)) {
+    if (FileExists(path) && IsSaveFileWhole(path)) { /* Mod fix: the second test */
         strcpy(slot_name, "Quick");
         return true;
     }

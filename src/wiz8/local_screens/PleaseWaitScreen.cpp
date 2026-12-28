@@ -20,6 +20,8 @@
 #include "wiz8/fact_state.h"
 #include "wiz8/local_code/Strings.h"
 #include "wiz8/local_code/LoadSaveGame.h"
+#include "wiz8/local_code/MonsterManager.h"
+#include "wiz8/level_specific_code/Swamp.h"
 #include "wiz8/music_playlist.h"
 #include "wiz8/notices.h"
 #include "wiz8/sr_api.h"
@@ -323,10 +325,13 @@ void PleaseWaitScreenFrame(void)
             if (!LoadLevel(g_status.current_level, -1, true)) {
                 srAssertFail("fVerify", PLEASE_WAIT_SCREEN_CPP, 296, 0);
             }
+            ResumeSwampSavantScene(); /* Mod fix (original's bug), Swamp.cpp */
         }
         break;
     case 2: {
-        bool saved = SaveGame(g_load_descriptor->name, g_load_descriptor->save_payload);
+        /* Mod fix (original's bug): no save while the ending's monster is dying */
+        bool saved = !EndingDeathPending() &&
+                     SaveGame(g_load_descriptor->name, g_load_descriptor->save_payload);
         ShowNotice(W8_FONT_PALETTE_BEIGE, saved ? gppStringList[0x6f4] : gppStringList[0x6f6]);
         if (g_load_descriptor->save_payload) {
             delete g_load_descriptor->save_payload;
@@ -341,6 +346,7 @@ void PleaseWaitScreenFrame(void)
                                              g_load_descriptor->parameter_2)) {
                 srAssertFail("fVerify", PLEASE_WAIT_SCREEN_CPP, 320, 0);
             }
+            ResumeSwampSavantScene(); /* Mod fix (original's bug), Swamp.cpp */
             AutoSaveIfAllowed(true);
         }
     }

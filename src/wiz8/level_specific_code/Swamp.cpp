@@ -21,6 +21,8 @@
 #include "wiz8/local_screens/MainGameScreen.h"
 #include "wiz8/local_screens/NPCInteractionSubscreen.h"
 #include "wiz8/vector.h"
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
+#include "wiz8/xstatus.h"      /* mod: gXStatus */
 #include "surrender/srCamera.h"
 
 #define SWAMP_CPP "C:\\Projects\\Wizardry 8\\Level Specific Code\\Swamp.cpp"
@@ -173,6 +175,44 @@ static void SwampGasFireItemDrop(int command)
             ActivateItem(item);
             g_swamp_spawned_monster->BeginFadeOutAndRemove(W8_MONSTER_REMOVAL_NONE);
         }
+    }
+}
+
+/* Mod fix (original's bug, OriginalFixes; not an original function): the Dark Savant's scene in
+   the swamp. Fact 0x16d is set when he appears; his speech and SwampGasFireItemDrop, which drops
+   his item and takes him away, are armed in memory only, and nothing arms them again after a load.
+   A game saved in between kept him standing there for good, and the item never dropped. Other
+   levels start their scenes again after a load; do the same here: he says his piece and goes. He
+   stands in the level only while the scene is unfinished, so this also frees games saved in that
+   state. Called after a level is loaded (PleaseWaitScreen.cpp). */
+void ResumeSwampSavantScene(void)
+{
+    W8MonsterGroup* group;
+    W8MonsterInfo* monster_info;
+    W8NpcState* npc;
+    unsigned int index;
+
+    if (!ExperimentalOriginalFixesEnabled() || g_status.current_level != 0x18 ||
+        GetFact(W8_FACT_SAVANT_PARTY_SWAMP_MEET) == 0) {
+        return;
+    }
+    group = FindFirstMonsterByID(0x1b5);
+    if (group == 0 || group->member_count == 0) {
+        return;
+    }
+    index = MonsterGetIndexByLocationID(__LINE__, SWAMP_CPP, IListGetAt(group->monsters, 0), false);
+    if (index >= PLLength(gXStatus.plsMonsterList)) {
+        return; /* not found, or in the list of the unborn (index + 10000) */
+    }
+    monster_info = MonsterGetScriptPartByLocationIndex(index);
+    g_swamp_spawned_monster = monster_info->p3D;
+    SwampGasFireItemDrop(static_cast<int>(0xEFFFFFFF));
+    npc = FindNpcBindingForMonster(index);
+    if (npc != 0) {
+        QueueNpcScriptNotice(npc, 0, -1, false, 0);
+    }
+    if (!g_pending_notice_queued) {
+        g_npc_dialogue_closed = true; /* no speech to wait for: he drops the item and goes */
     }
 }
 

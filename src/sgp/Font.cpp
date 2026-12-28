@@ -1,9 +1,10 @@
-/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-06, 2026-10-07.
+/* Modified for the Wizardry 8 reconstruction: 2026-10-03, 2026-10-06, 2026-10-07, 2026-12-27.
    Distributed under the accompanying SFI Source Code license agreement. */
 // font.c
 #include "Types.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 #include <malloc.h>
 #include <windows.h>
 #include <stdarg.h>
@@ -281,6 +282,26 @@ static void BlankSpaceGlyph(HVOBJECT font)
     cell->uiDataLength = 2u * cell->usHeight;
 }
 
+/* Mod (a fix of the original game, always on, 2026-12-27): the tooltips had a dark green outline
+   around their letters. In a font file index 1 can be a mark for the shadow, dark green (0,54,0),
+   which the mono renderer (mprintf) replaces by the shadow colour. Tooltips and the item labels
+   under Ctrl draw Font10Arial.sti with gprintf_buffer, by the font's own palette, so the mark
+   itself showed. The fonts made for that renderer have a near-black outline (4,4,4 in
+   Wiz_Text_Font.sti); this one gets opaque black, the colour behind its text. Only the 16-bit
+   palette changes: SetFontShadow reads the other one. */
+static void BlackenShadowMark(HVOBJECT font)
+{
+    const SGPPaletteEntry* mark;
+
+    if (font == NULL || font->pPaletteEntry == NULL || font->p16BPPPalette == NULL) {
+        return;
+    }
+    mark = &font->pPaletteEntry[1];
+    if (mark->peRed == 0 && mark->peGreen == 54 && mark->peBlue == 0) {
+        font->p16BPPPalette[1] = gusAlphaMask;
+    }
+}
+
 // LoadFontFile
 //	Loads a font from an ETRLE file, and inserts it into one of the font slots.
 //  This function returns (-1) if it fails, and debug msgs for a reason.
@@ -313,6 +334,10 @@ INT32 LoadFontFile(UINT8* filename)
        mode; in English fonts the space cell is already empty. */
     if (gfCyrillicText) {
         BlankSpaceGlyph(FontObjs[LoadIndex]);
+    }
+    /* Mod: the font of the tooltips, see BlackenShadowMark. */
+    if (strcmp((char*)filename, "Data\\Fonts\\Font10Arial.sti") == 0) {
+        BlackenShadowMark(FontObjs[LoadIndex]);
     }
 
     if (FontDefault == (-1))

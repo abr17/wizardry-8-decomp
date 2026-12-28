@@ -156,7 +156,7 @@ void DrawCatalogImagePiece(int object, int frame, int image, int left, int top, 
 }
 
 /* Once per image: log which image is stretched by repeating slices with no
-   prepared seamless version (wiz8-widescreen scripts/art/stretch_quilt.py makes the missing ones from these lines). */
+   prepared seamless version (wiz8-widescreen scripts/art/stretch_panels.py makes the missing ones from these lines). */
 static void LogStretchWithoutStrip(int object, int frame, int image, int width, int cut_left,
                                    int cut_right)
 {
@@ -202,7 +202,7 @@ void DrawCatalogImageWide(int object, int frame, int image, int left, int top, i
     SGPRect saved_clip;
     GetClippingRect(&saved_clip);
 
-    /* 0) Prepared seamless version (wiz8-widescreen scripts/art/stretch_quilt.py), if present. */
+    /* 0) Prepared seamless version (wiz8-widescreen scripts/art/stretch_panels.py), if present. */
     if (DrawWideStretchStrip(object, frame, image, left, top, width, cut_left, cut_right,
                              saved_clip.iLeft, saved_clip.iTop, saved_clip.iRight,
                              saved_clip.iBottom)) {
@@ -254,7 +254,9 @@ const int kMutedStone = 153;
 /* Where the gaps of each band are: rows, distance of the left gap from the left canvas edge,
    of the right gap from the right one, and the same distances in the picture (a subscreen
    takes the place of the radar and the formation board, so the carving beside the log moves
-   outward with the gap). */
+   outward with the gap). right_more: columns the right gap is wider than the left one. On the
+   bottom line that is the last column of the caption's plate, the dark joint before the next
+   plate: stone goes on there, and the joint stands at the gap's end. */
 struct W8HudGapPlace {
     int top;
     int height;
@@ -262,15 +264,16 @@ struct W8HudGapPlace {
     int from_right;
     int art_left;
     int art_right;
+    int right_more;
 };
 static const W8HudGapPlace kHudGaps[] = {
-    {0x166, 0x5c, 0x80, 0x80, 0x80, 0x80},   /* W8_HUD_GAP_LOG */
-    {0x166, 0x5c, 0x17, 0x17, 0x80, 0x80},   /* W8_HUD_GAP_SUBSCREEN */
-    {0x1c2, 0x1e, 0x157, 0x70, 0x157, 0x70}, /* W8_HUD_GAP_BOTTOM */
-    {0, 0x12, 0xb1, 0xb1, 0xb1, 0xb1}        /* W8_HUD_GAP_ROOF */
+    {0x166, 0x5c, 0x80, 0x80, 0x80, 0x80, 0},   /* W8_HUD_GAP_LOG */
+    {0x166, 0x5c, 0x17, 0x17, 0x80, 0x80, 0},   /* W8_HUD_GAP_SUBSCREEN */
+    {0x1c2, 0x1e, 0x157, 0x70, 0x157, 0x70, 1}, /* W8_HUD_GAP_BOTTOM */
+    {0, 0x12, 0xb0, 0xb0, 0xb0, 0xb0, 0}        /* W8_HUD_GAP_ROOF */
 };
 
-void DrawHudGaps(int band)
+void DrawHudGaps(int band, bool left_too)
 {
     const int gap = CanvasLayoutOx() - CanvasHudOx();
     if (gap <= 0) {
@@ -279,24 +282,32 @@ void DrawHudGaps(int band)
     const W8HudGapPlace& place = kHudGaps[band];
     const int layout_left = CanvasLayoutLeft();
     const int layout_w = W8_GAME_W + 2 * CanvasLayoutOx();
+    const int columns[2] = {gap, gap + place.right_more};
     const int left[2] = {layout_left + place.from_left,
-                         layout_left + layout_w - place.from_right - gap};
-    const int art[2] = {place.art_left, layout_w - place.art_right - gap};
+                         layout_left + layout_w - place.from_right - columns[1]};
+    const int art[2] = {place.art_left, layout_w - place.art_right - columns[1]};
     CanvasOriginScope scope(0); /* window origin 0: x is a canvas x */
-    for (int side = 0; side < 2; ++side) {
-        if (!DrawWideHudGap(art[side], place.top, gap, place.height, left[side])) {
+    for (int side = left_too ? 0 : 1; side < 2; ++side) {
+        const int right = left[side] + columns[side];
+        if (!DrawWideHudGap(art[side], place.top, columns[side], place.height, left[side])) {
             /* No picture: darkened wing stone, as beside the lock mechanism. */
-            DrawWideMarbleGap(left[side], place.top, left[side] + gap, place.top + place.height,
-                              kMutedStone, false);
+            DrawWideMarbleGap(left[side], place.top, right, place.top + place.height, kMutedStone,
+                              false);
         }
-        InvalidateRegion(left[side], place.top, left[side] + gap, place.top + place.height, 1);
+        InvalidateRegion(left[side], place.top, right, place.top + place.height, 1);
     }
+}
+
+void DrawCaptionPlate(void)
+{
+    DrawCatalogImageWide(0x7e, 0, 6, 0x157, 0x1c2, 0xb9, 0x54, 0x64, true);
+    DrawHudGaps(W8_HUD_GAP_BOTTOM, false);
 }
 
 void DrawMainGameRoof(void)
 {
-    /* main_roof is 640 wide, its turn bar recess is 0xb1..0x1cf: the whole image stretched to
-       16:9 by repeating its middle 40 px. */
+    /* main_roof is 640 wide, its turn bar recess with the edges is 0xb0..0x1cf: the whole image
+       stretched to 16:9 by repeating its middle 40 px. */
     DrawCatalogImageWide(0x85, 0, 0, 0, 0, 0x280, 300, 340, false);
     if (CanvasLayoutOx() <= CanvasHudOx()) {
         return;
@@ -304,8 +315,8 @@ void DrawMainGameRoof(void)
     /* Wider: that is the middle, its ends go to the layout's edges with stone between. */
     const int layout_left = CanvasLayoutLeft();
     DrawHudGaps(W8_HUD_GAP_ROOF);
-    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, layout_left, 0, 0xb1);
-    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, layout_left + 2 * CanvasLayoutOx(), 0x1cf, 0x280);
+    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, layout_left, 0, 0xb0);
+    DrawCatalogImagePiece(0x85, 0, 0, 0, 0, layout_left + 2 * CanvasLayoutOx(), 0x1d0, 0x280);
 }
 
 void DrawCombatProgressWide(int percent)
@@ -607,17 +618,17 @@ bool DrawSubscreenPanelArt(int wide_mode, int object, int frame, int image, int 
        shaded niche, like the one at the left edge of the info panel (lockpick_bottompanel,
        image 0, x 0..28: shadow from black to dark grainy stone), extended
        with the same grain to width ox (wiz8-widescreen scripts/art/make_lock_niche.py ->
-       Data\Wide\LockpickGaps_<W>.sti: left gap at x [0, ox), right one at [ox, 2*ox),
-       rows 358..449). No file - dimmed wing stone; none of that either -
+       Data\Wide\LockpickGaps_856.sti: left gap at x [0, 108), right one at [108, 216),
+       rows 358..449; a narrower gap is the first columns of it). No file - dimmed wing stone; none of that either -
        the old slices. Repeating image slices produced black holes and "teeth". */
     {
         const int art_left = left + offset_x;
-        const int art_width = W8_GAME_W + 2 * ox;
         const int gap_left = hud_left + art_left;
         const char* niche = "Data\\Wide\\LockpickGaps.sti";
         bool filled =
-            DrawWideArtPiece(niche, art_width, 0, 358, ox, height, gap_left, top) &&
-            DrawWideArtPiece(niche, art_width, ox, 358, ox, height, gap_left + width + ox, top);
+            DrawWideArtPiece(niche, W8_WINDOW_MAX_W, 0, 358, ox, height, gap_left, top) &&
+            DrawWideArtPiece(niche, W8_WINDOW_MAX_W, (W8_WINDOW_MAX_W - W8_GAME_W) / 2, 358, ox,
+                             height, gap_left + width + ox, top);
         if (!filled) {
             filled = DrawWideMarbleGap(gap_left, top, gap_left + ox, top + height, kMutedStone,
                                        false) &&

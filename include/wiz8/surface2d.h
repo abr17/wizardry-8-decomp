@@ -59,6 +59,10 @@ public:
     void invalidateTiles();
     void updateRectangle(srGERD* renderer, void* pixels, w8_long pitch, int left, int top,
                          int right, int bottom);
+    /* Mod: the same node over a source of another size (the canvas width changed while the
+       game runs). Its place in the scene, its scale and its shader stay. */
+    void setSource(srColorSurfaceIFace* source, int source_width, int source_height,
+                   int tile_extent);
 
     srColorSurfaceIFace* source_surface; /* 0x138 */
     int vertex_array_mask;               /* 0x13c */

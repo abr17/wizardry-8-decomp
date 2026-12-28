@@ -68,6 +68,9 @@
 #include <stdlib.h>
 #include "wiz8/layouts/game_status.h"
 #include "wiz8/engine_code/GameData.h"
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
+
+#include <limits.h>
 
 #define NPC_MANAGER_CPP "C:\\Projects\\Wizardry 8\\Local Code\\NPC Manager.cpp"
 
@@ -113,7 +116,14 @@ char GetNpcDisposition(W8NpcState* npc)
         monster_info = MonsterGetScriptPartByLocationIndex(
             MonsterGetIndexByLocationID(0x2a1, NPC_MANAGER_CPP, npc->location_id, true));
         if (monster_info != 0) {
-            disposition += monster_info->charm_strength;
+            /* Mod fix (original's bug, OriginalFixes): the sum is a signed byte. Charm on an NPC
+               who likes the party took it over 127, and it became negative: hostile. */
+            if (ExperimentalOriginalFixesEnabled() &&
+                disposition + monster_info->charm_strength > SCHAR_MAX) {
+                disposition = SCHAR_MAX;
+            } else {
+                disposition += monster_info->charm_strength;
+            }
             if (monster_info->uiCondition[W8_CONDITION_TURNCOAT] > 0) {
                 disposition = 0x64;
             }
@@ -2480,8 +2490,14 @@ void HandleMarkedNpcEvent(W8NpcState* npc, char mode)
     if (npc->name_style == ')' && g_status.current_level == 0xd) {
         srVector3T<float> position;
 
+        /* Mod fix (original's bug, always on): Sergeant Rubble is moved below through his monster,
+           and the original reads it even when he is not on this level (a crash when the party
+           rests or leaves). Each of his two moves waits until he is here. */
         if (GetLocationVarIDByName("CODESgtRubbleTeleport") == -1 ||
             GetLocationVarValueByName("CODESgtRubbleTeleport") == 0) {
+            if (monster_info == 0) { /* Mod fix */
+                return;
+            }
             if (FindEntityByName("RubbleCovert", &position, 0, 0)) {
                 monster_info->p3D->SetPosition(&position);
                 if (GetLocationVarIDByName("CODESgtRubbleTeleport") == -1) {
@@ -2497,6 +2513,9 @@ void HandleMarkedNpcEvent(W8NpcState* npc, char mode)
             return;
         }
         if (GetLocationVarValueByName("CODESgtRubbleTeleport") == 1) {
+            if (monster_info == 0) { /* Mod fix */
+                return;
+            }
             if (FindEntityByName("rubbleUnderWater", &position, 0, 0)) {
                 monster_info->p3D->SetPosition(&position);
                 SetTriggerVariableByName("CODESgtRubbleTeleport", 2);
@@ -2531,6 +2550,16 @@ void HandleMarkedNpcEvent(W8NpcState* npc, char mode)
         W8NpcState* companion = GetNpcStateByKind(npc->name_style);
         ReleaseNpcCompanionMonster(companion);
     } else {
+        /* Mod fix (original's bug, always on): UpdateNpcEvents takes every NPC with this flag off
+           the level, once per raise. The original clears the flag only for an NPC whose home is
+           the current level, so everybody sent home to another level kept it for good, and the
+           next companion dismissed beside them took them out of the world. With no pass due, the
+           flags still up are such leftovers (old saves too). */
+        if (!g_status.npc_restore_pending) {
+            for (int slot = 0; slot < g_npc_states->GetCount(); ++slot) {
+                (*g_npc_states->GetAt(slot))->restored = false;
+            }
+        }
         npc->restored = true;
         g_status.npc_restore_pending = true;
     }

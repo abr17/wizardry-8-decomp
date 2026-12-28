@@ -8,3 +8,4 @@ bool SwampOilPool(Trigger* pTrigger);
 bool SwampGasPlane(Trigger* pTrigger);
 bool SwampFirePlane(Trigger* pTrigger);
 bool SwampOnelid(Trigger* pTrigger);
+void ResumeSwampSavantScene(void); /* mod: not an original function */

@@ -2,19 +2,24 @@
 
    The idea is "a window inside a wide surface":
    - the whole game still thinks in 640x480 coordinates ("game" coordinates);
-   - the 2D surface (DirectDraw + the texture used for rendering) is W = 640 .. 1704 wide;
+   - the 2D surface (DirectDraw + the texture used for rendering) is W = 640 .. 1708 wide;
    - the 640x480 game window is drawn centered, offset by ox = (W - 640) / 2;
    - the side bars are black (or show the 3D world if the game does not cover it).
 
    Coordinate conversion:  canvas_x = game_x + ox,   game_x = canvas_x - ox.
    With W = 640, ox = 0 and everything works as in the original.
 
+   Nothing is stretched: a canvas pixel is as wide as it is high on every screen. A screen shape
+   from 4:3 to 32:9 gets the canvas of its own proportions, 480 * width / height, rounded up to
+   an even number (853.33 -> 854 on 16:9); the rest, less than one canvas pixel on each side, lies
+   beyond the edges of the screen. Any other shape gets the nearest canvas, 640 or 1708, and
+   black bars (CanvasViewInOutput).
+
    Settings: wiz8wide.ini next to the exe, section [Canvas]:
      Width=auto|<pixels>      (auto: from the screen aspect ratio in 3DVideo.CFG:
-                               3:2 720, 16:10 768, 16:9 856, 21:9 1144, 32:9 1704)
+                               3:2 720, 16:10 768, 16:9 854, 21:9 1138 to 1152, 32:9 1708)
      HorPlus=1                (wider 3D view across the full canvas width)
-     MouseScale=1|0           (convert screen pixels to canvas pixels;
-                               default 1 when W > 640 and 0 when W = 640)
+     MouseScale=1|0           (convert screen pixels to canvas pixels; default 1)
    The chosen value is written to wiz8wide.log. */
 #ifndef WIZ8_CANVAS_H
 #define WIZ8_CANVAS_H
@@ -24,23 +29,32 @@
 enum {
     W8_GAME_W = 640,          /* width of game coordinates (never changes) */
     W8_GAME_H = 480,          /* height of both the game and the canvas */
-    W8_CANVAS_MAX_W = 1704,   /* widest supported width: 32:9 */
+    W8_CANVAS_MAX_W = 1708,   /* widest supported width: 32:9 */
     W8_WINDOW_MAX_W = 856,    /* interface windows (options, journal, map) stop at 16:9 */
     W8_DIRTY_CELL = 8,        /* grid of 8x8-pixel "dirty" cells */
-    W8_CANVAS_MAX_COLS = W8_CANVAS_MAX_W / W8_DIRTY_CELL, /* 213 */
+    W8_CANVAS_MAX_COLS = (W8_CANVAS_MAX_W + W8_DIRTY_CELL - 1) / W8_DIRTY_CELL, /* 214 */
     W8_CANVAS_ROWS = W8_GAME_H / W8_DIRTY_CELL,           /* 60 */
-    W8_CANVAS_MAX_CELLS = W8_CANVAS_MAX_COLS * W8_CANVAS_ROWS /* 12780 */
+    W8_CANVAS_MAX_CELLS = W8_CANVAS_MAX_COLS * W8_CANVAS_ROWS /* 12840 */
 };
 
 /* Current canvas. Before CanvasInitialize() - the original's values (640, 0). */
-extern int g_canvas_w;     /* canvas width, a multiple of 8 */
+extern int g_canvas_w;     /* canvas width, an even number */
 extern int g_canvas_ox;    /* game window offset: (W - 640) / 2 */
-extern int g_canvas_cols;  /* cells per grid row: W / 8 */
-extern int g_canvas_cells; /* total cells: W / 8 * 60 */
+extern int g_canvas_cols;  /* cells per grid row: W / 8, rounded up */
+extern int g_canvas_cells; /* total cells: columns * 60 */
 
 /* Once at video startup (InitializeVideoManager): reads the ini, picks W,
    writes the log. A repeated call does nothing. */
 void CanvasInitialize(void);
+/* W and everything counted from it, for an output of this size: called by CanvasInitialize and
+   by Video2.cpp, when the settings ask for a screen of another shape and when the first output
+   came out other than asked for. It sets the numbers alone: whoever calls it after the start
+   makes the surfaces anew (Video2.cpp). */
+void CanvasSetForOutput(int output_w, int output_h);
+void CanvasLogSize(void); /* the "[Canvas]" line of wiz8wide.log, after a change */
+
+/* Equal but for the case of the letters A-Z, without the C runtime's locale (Canvas.cpp). */
+bool SameTextAscii(const char* a, const char* b);
 
 /* Append a line to wiz8wide.log (next to the exe) and to the debugger. For rare
    events (not every frame). */
@@ -63,8 +77,8 @@ bool DisplayBorderlessEnabled(void);
    wiz8wide.ini [Display] Mode = borderless | fullscreen | window (no key -
    from the old Borderless: 1 -> borderless, 0 -> fullscreen); ScreenWidth /
    ScreenHeight - resolution for full screen and window (absent - the desktop's).
-   In borderless the resolution is always the desktop's. Changed in game,
-   take effect from the next launch (canvas W and the device are created once). */
+   In borderless the resolution is always the desktop's. A change in the game takes effect
+   at once (VideoApplyDisplaySettings below). */
 enum W8DisplayMode { W8_DISPLAY_BORDERLESS = 0, W8_DISPLAY_FULLSCREEN = 1, W8_DISPLAY_WINDOW = 2 };
 int DisplayModeSetting(void);
 /* Videos go through the canvas (borderless and window), not exclusive 640x480. */
@@ -96,10 +110,22 @@ void StartScreenSizeScan(void);
 /* Canvas width W for an output of this size: [Canvas] Width, or with auto by the aspect
    ratio. CanvasInitialize picks W with it. */
 int CanvasWidthForOutput(int width, int height);
+
+/* Where the canvas is seen in an output of output_w x output_h pixels (the render output). Its
+   scale is height / 480 on both axes. The picture is the whole output, or stands between black
+   bars when the output is narrower or wider than the canvas. first: the canvas x at the
+   picture's left edge, 0 or a part of a pixel; as much is out of sight on the right. */
+struct W8CanvasView {
+    int left, top, width, height;
+    double first;
+};
+void CanvasViewInOutput(int output_w, int output_h, W8CanvasView* view);
 /* Video2.cpp: apply the display mode and resolution from the settings right away.
-   false - a different canvas width is needed (different screen aspect ratio): then
-   it applies from the next launch. */
+   false - a different canvas width is needed (another screen shape): no screen may be alive
+   then, so the settings wait for GameLoop, which applies them between leaving a screen and
+   entering the next (VideoApplyWaitingDisplaySettings; the caller asks for that change). */
 bool VideoApplyDisplaySettings(void);
+void VideoApplyWaitingDisplaySettings(void);
 
 /* 2D layer as a single texture (wiz8wide.ini [Display] SingleTexture2D=1,
    default 1). The original cuts the 2D surface into 128x128 textures and draws
@@ -235,8 +261,9 @@ unsigned int CanvasFrameBufferPitch(void);
 
 /* Mouse. "Screen" coordinates are what the original code sees: in full-screen
    mode, screen coordinates; in windowed mode, coordinates inside the client area.
-   The canvas is stretched over the whole client area of the window, so
-     canvas_x = screen_x * W / window_width,  canvas_y = screen_y * 480 / window_height
+   The canvas is seen in the window as CanvasViewInOutput says, so with the picture's scale
+   (its height / 480) and its place in the window
+     canvas_x = first + (screen_x - left) / scale,  canvas_y = (screen_y - top) / scale
    (rounded down). The reverse conversion picks a screen point that is
    guaranteed to map back to the same canvas cell. With MouseScale=0 both
    conversions are the identity (as in the original). */
@@ -244,14 +271,14 @@ void CanvasScreenToCanvas(int screen_x, int screen_y, int* canvas_x, int* canvas
 void CanvasCanvasToScreen(int canvas_x, int canvas_y, int* screen_x, int* screen_y);
 bool CanvasMouseScaleEnabled(void);
 
-/* Where the picture is in the game window's client area, the rectangle both
-   conversions above use: the whole client area, or in full screen the centered
-   rectangle of the chosen resolution's aspect ratio (black bars around it, drawn by
-   the render driver, srDD_D3D11). false - no window yet. */
-bool CanvasOutputRect(int* left, int* top, int* width, int* height);
+/* Where the picture is in the game window's client area: the whole of it, less the black
+   bars. Bars come from the canvas (CanvasViewInOutput) and in full screen also from the
+   render driver (srDD_D3D11), which fits the chosen resolution into the monitor. false - no
+   window yet. */
+bool CanvasPictureRect(int* left, int* top, int* width, int* height);
 /* Video2.cpp, OpenRendererWindow: the size of the display mode the output is open in,
-   which the render driver fits into the window and whose proportions CanvasOutputRect
-   then keeps; 0, 0 - a window or borderless, no bars (the whole client area, also with
+   which the render driver fits into the window and whose proportions the mouse conversion
+   and CanvasPictureRect then keep; 0, 0 - a window or borderless (the whole client area, also with
    Mode=fullscreen after the full-screen key). */
 void CanvasSetScaledOutputSize(int width, int height);
 

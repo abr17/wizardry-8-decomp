@@ -32,10 +32,31 @@
 #include "wiz8/xstatus.h"
 #include "wiz8/local_code/MonsterManager.h"
 #include "wiz8/utility.h"
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
 
+#include <limits.h>
 #include <string.h>
 
 #define GAMEPLAY_MODS_CPP "C:\\Projects\\Wizardry 8\\Local Code\\Gameplay Mods.cpp"
+
+/* Mod fix (original's bug, OriginalFixes): the block's sums are signed bytes. In the original they
+   wrap, so bonuses that add up to more than 127 turn into a penalty (Haste 7 + Superman 7 = +105 to
+   Speed; items or a strong cast take it over 127, and Speed falls to 1): the "128 overflow bug".
+   With the switch on the sum stays at the end of the byte's range (saturating addition); the
+   effective attributes, skills and resistances have the original's own limits on top. */
+static void AddModifier(signed char* total, int amount)
+{
+    int sum = *total + amount;
+
+    if (ExperimentalOriginalFixesEnabled()) {
+        if (sum > SCHAR_MAX) {
+            sum = SCHAR_MAX;
+        } else if (sum < SCHAR_MIN) {
+            sum = SCHAR_MIN;
+        }
+    }
+    *total = static_cast<signed char>(sum);
+}
 
 /* Clear the party modifier block, fold the party's effect slots, the combat
    effect run and each character's own equipment and condition blocks into
@@ -94,6 +115,7 @@ void RebuildPartyEffectBlock(void)
    equipment slots are walked, the two alternate hand slots are skipped, the
    two hand slots contribute no attack values, and the six per-item
    resistance bytes are summed and clamped into the block's resistance run. */
+/* Mod fix: saturating sums (AddModifier). */
 // FUNCTION: WIZ8 0x0050e980
 void AccumulateEquipmentModifiers(W8Character* character, W8GameplayModifierBlock* equipment_bonus)
 {
@@ -108,18 +130,19 @@ void AccumulateEquipmentModifiers(W8Character* character, W8GameplayModifierBloc
         }
         const W8ItemDatabaseRecord* record = &g_item_records[item_id];
         if (slot != 6 && slot != 7) {
-            equipment_bonus->damage_bonus += record->attack_damage_bonus;
-            equipment_bonus->hit_bonus += record->attack_hit_bonus;
+            AddModifier(&equipment_bonus->damage_bonus, record->attack_damage_bonus);
+            AddModifier(&equipment_bonus->hit_bonus, record->attack_hit_bonus);
         }
-        equipment_bonus->health_regen_adjustment += record->health_regen_bonus;
-        equipment_bonus->stamina_regen_adjustment += record->stamina_regen_bonus;
-        equipment_bonus->spell_regen_adjustment += record->spell_regen_bonus;
+        AddModifier(&equipment_bonus->health_regen_adjustment, record->health_regen_bonus);
+        AddModifier(&equipment_bonus->stamina_regen_adjustment, record->stamina_regen_bonus);
+        AddModifier(&equipment_bonus->spell_regen_adjustment, record->spell_regen_bonus);
         if (record->modifier_0b1_index != -1) {
-            equipment_bonus->skill_bonus[record->modifier_0b1_index] += record->modifier_0b1_value;
+            AddModifier(&equipment_bonus->skill_bonus[record->modifier_0b1_index],
+                        record->modifier_0b1_value);
         }
         if (record->modifier_0b3_index != -1) {
-            equipment_bonus->attribute_adjustments[record->modifier_0b3_index] +=
-                record->modifier_0b3_value;
+            AddModifier(&equipment_bonus->attribute_adjustments[record->modifier_0b3_index],
+                        record->modifier_0b3_value);
         }
         for (index = 0; index < 6; ++index) {
             resistance_totals[index] += record->resistance_bonus[index];
@@ -139,32 +162,33 @@ void AccumulateEquipmentModifiers(W8Character* character, W8GameplayModifierBloc
 
 /* Add one modifier block into another: the byte fields sum, the six flags
    latch, and the light and max-combined bytes keep the larger source. */
+/* Mod fix: saturating sums (AddModifier). */
 // FUNCTION: WIZ8 0x0050f090
 void ApplyModifierBlock(W8GameplayModifierBlock* target, const W8GameplayModifierBlock* source)
 {
     unsigned int index;
 
-    target->damage_bonus += source->damage_bonus;
-    target->hit_bonus += source->hit_bonus;
-    target->attack_bonus += source->attack_bonus;
-    target->damage_percent += source->damage_percent;
-    target->armor_class_adjustment += source->armor_class_adjustment;
-    target->armor_flat += source->armor_flat;
-    target->armor_matchup += source->armor_matchup;
-    target->damage_reduction_adjustment += source->damage_reduction_adjustment;
-    target->resistance_bonus_all += source->resistance_bonus_all;
+    AddModifier(&target->damage_bonus, source->damage_bonus);
+    AddModifier(&target->hit_bonus, source->hit_bonus);
+    AddModifier(&target->attack_bonus, source->attack_bonus);
+    AddModifier(&target->damage_percent, source->damage_percent);
+    AddModifier(&target->armor_class_adjustment, source->armor_class_adjustment);
+    AddModifier(&target->armor_flat, source->armor_flat);
+    AddModifier(&target->armor_matchup, source->armor_matchup);
+    AddModifier(&target->damage_reduction_adjustment, source->damage_reduction_adjustment);
+    AddModifier(&target->resistance_bonus_all, source->resistance_bonus_all);
     target->damage_per_minute += source->damage_per_minute;
-    target->health_regen_adjustment += source->health_regen_adjustment;
-    target->stamina_regen_adjustment += source->stamina_regen_adjustment;
-    target->spell_regen_adjustment += source->spell_regen_adjustment;
+    AddModifier(&target->health_regen_adjustment, source->health_regen_adjustment);
+    AddModifier(&target->stamina_regen_adjustment, source->stamina_regen_adjustment);
+    AddModifier(&target->spell_regen_adjustment, source->spell_regen_adjustment);
     for (index = 0; index < 7; ++index) {
-        target->attribute_adjustments[index] += source->attribute_adjustments[index];
+        AddModifier(&target->attribute_adjustments[index], source->attribute_adjustments[index]);
     }
     for (index = 0; index < 0x29; ++index) {
-        target->skill_bonus[index] += source->skill_bonus[index];
+        AddModifier(&target->skill_bonus[index], source->skill_bonus[index]);
     }
     for (index = 0; index < 6; ++index) {
-        target->resistance_bonus[index] += source->resistance_bonus[index];
+        AddModifier(&target->resistance_bonus[index], source->resistance_bonus[index]);
     }
     if (source->boost_health_regen != 0) {
         target->boost_health_regen = 1;
@@ -196,6 +220,7 @@ void ApplyModifierBlock(W8GameplayModifierBlock* target, const W8GameplayModifie
 }
 
 /* Fold the party's twelve effect slots into the shared modifier block. */
+/* Mod fix: saturating sums (AddModifier). */
 // FUNCTION: WIZ8 0x0050EDC0
 void ApplyPartyEffectSlots(const W8EffectSlot* source, W8GameplayModifierBlock* target)
 {
@@ -212,18 +237,18 @@ void ApplyPartyEffectSlots(const W8EffectSlot* source, W8GameplayModifierBlock* 
                 /* Retail 0x0050EE07: halves only the low byte, ((amount & 0xff) + 1) / 2. */
                 adjusted = static_cast<unsigned char>((amount + 1) / 2);
                 AdjustByteByPercent(&adjusted, percent);
-                target->hit_bonus += adjusted;
+                AddModifier(&target->hit_bonus, adjusted);
                 break;
             case 0x20:
                 /* Retail 0x0050EE39: halves only the low byte, ((amount & 0xff) + 1) / 2. */
                 adjusted = static_cast<unsigned char>((amount + 1) / 2);
                 AdjustByteByPercent(&adjusted, percent);
-                target->armor_matchup += adjusted;
+                AddModifier(&target->armor_matchup, adjusted);
                 break;
             case 0x28:
                 adjusted = static_cast<unsigned char>(slot->amount * 4 + 7);
                 AdjustByteByPercent(&adjusted, percent);
-                target->resistance_bonus_all += adjusted;
+                AddModifier(&target->resistance_bonus_all, adjusted);
                 break;
             case 0x11:
                 target->detect_secrets = 1;
@@ -250,6 +275,7 @@ void ApplyPartyEffectSlots(const W8EffectSlot* source, W8GameplayModifierBlock* 
 }
 
 /* Fold the six combat effect records at +0x85a into the shared modifier block. */
+/* Mod fix: saturating sums (AddModifier). */
 // FUNCTION: WIZ8 0x0050EF50
 void ApplyCombatEffectSlots(const W8EffectSlot* source, W8GameplayModifierBlock* target)
 {
@@ -264,22 +290,22 @@ void ApplyCombatEffectSlots(const W8EffectSlot* source, W8GameplayModifierBlock*
             case 2:
                 adjusted = 2;
                 AdjustByteByPercent(&adjusted, percent);
-                target->armor_flat += adjusted;
-                target->hit_bonus += adjusted;
+                AddModifier(&target->armor_flat, adjusted);
+                AddModifier(&target->hit_bonus, adjusted);
                 break;
             case 0x35:
                 adjusted = static_cast<unsigned char>(slot->amount * 7);
                 AdjustByteByPercent(&adjusted, percent);
-                target->resistance_bonus[0] += adjusted;
-                target->resistance_bonus[1] += adjusted;
-                target->resistance_bonus[2] += adjusted;
-                target->resistance_bonus[3] += adjusted;
+                AddModifier(&target->resistance_bonus[0], adjusted);
+                AddModifier(&target->resistance_bonus[1], adjusted);
+                AddModifier(&target->resistance_bonus[2], adjusted);
+                AddModifier(&target->resistance_bonus[3], adjusted);
                 break;
             case 0x3b:
                 adjusted = static_cast<unsigned char>(slot->amount * 10);
                 AdjustByteByPercent(&adjusted, percent);
-                target->resistance_bonus[5] += adjusted;
-                target->resistance_bonus[4] += adjusted;
+                AddModifier(&target->resistance_bonus[5], adjusted);
+                AddModifier(&target->resistance_bonus[4], adjusted);
                 break;
             }
         }
@@ -362,6 +388,14 @@ void RebuildMonsterDerivedStats(int location_id)
             }
         }
         ApplyCombatEffectSlots(monster_info->pCombat->combat_effects_2, modifiers);
+    }
+    /* Mod fix (original's bug, OriginalFixes): monsters cast Magic Screen, but its bonus
+       (resistance_bonus_all) was read for characters only, so it did nothing for them. All
+       readers of a monster's resistances use the six per-realm bytes: add it to those. */
+    if (ExperimentalOriginalFixesEnabled()) {
+        for (int realm = 0; realm < 6; ++realm) {
+            AddModifier(&modifiers->resistance_bonus[realm], modifiers->resistance_bonus_all);
+        }
     }
     ConvertMonsterAttributes(monster_info);
     RebuildMonsterRegenRates(monster_info);
@@ -459,6 +493,7 @@ void ApplyConditionModifiers(W8Character* character, const unsigned int* conditi
    attribute by ten per power, slot six raises them all by five per power and
    slot seven raises the damage-reduction and armor bytes by eight and one per
    power, each scaled by the slot's percentage. */
+/* Mod fix: saturating sums (AddModifier). */
 // FUNCTION: WIZ8 0x0050ecc0
 void ApplyEnchantmentModifiers(const W8Enchantment* enchantments, W8GameplayModifierBlock* target)
 {
@@ -474,22 +509,22 @@ void ApplyEnchantmentModifiers(const W8Enchantment* enchantments, W8GameplayModi
         case 5:
             amount = static_cast<unsigned char>(slot->power * 10);
             AdjustByteByPercent(&amount, slot->percent);
-            target->attribute_adjustments[W8_ATTRIBUTE_SPEED] += amount;
+            AddModifier(&target->attribute_adjustments[W8_ATTRIBUTE_SPEED], amount);
             break;
         case 6:
             amount = static_cast<unsigned char>(slot->power * 5);
             AdjustByteByPercent(&amount, slot->percent);
             for (i = 0; i < 7; ++i) {
-                target->attribute_adjustments[i] += amount;
+                AddModifier(&target->attribute_adjustments[i], amount);
             }
             break;
         case 7:
             amount = static_cast<unsigned char>(slot->power << 3);
             AdjustByteByPercent(&amount, slot->percent);
-            target->damage_reduction_adjustment += amount;
+            AddModifier(&target->damage_reduction_adjustment, amount);
             amount = static_cast<unsigned char>(slot->power);
             AdjustByteByPercent(&amount, slot->percent);
-            target->armor_matchup += amount;
+            AddModifier(&target->armor_matchup, amount);
             break;
         }
     }

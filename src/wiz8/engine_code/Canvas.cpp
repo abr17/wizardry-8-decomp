@@ -20,7 +20,7 @@ int g_canvas_cells = (W8_GAME_W / W8_DIRTY_CELL) * W8_CANVAS_ROWS;
 
 static bool s_initialized;
 static bool s_hor_plus = true;
-static bool s_mouse_scale = false;
+static bool s_mouse_scale = true;
 static unsigned int s_frame_buffer_pitch;
 
 /* Layout A of the main screen (see canvas.h): whether it is on and where the
@@ -105,11 +105,27 @@ static void ReadOutputSize(int* width, int* height, const char** source)
     }
 }
 
-/* Bring any requested width to a valid one: a multiple of 8 (cell grid),
-   from 640 to W8_CANVAS_MAX_W. 854 becomes 856. */
+/* Division rounding down (in C++ `/` rounds toward zero, but for -0.5 pixel
+   we need -1, otherwise the left edge is "sticky"). */
+static int FloorDiv(long long a, long long b)
+{
+    long long q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) {
+        --q;
+    }
+    return static_cast<int>(q);
+}
+
+static int CeilDiv(long long a, long long b)
+{
+    return -FloorDiv(-a, b);
+}
+
+/* Bring any requested width to a valid one: an even number (the 640 window stands in the
+   middle), from 640 to W8_CANVAS_MAX_W. 853 becomes 854. */
 static int NormalizeWidth(int width)
 {
-    width = (width + W8_DIRTY_CELL - 1) / W8_DIRTY_CELL * W8_DIRTY_CELL;
+    width = (width + 1) / 2 * 2;
     if (width < W8_GAME_W) {
         width = W8_GAME_W;
     }
@@ -119,8 +135,8 @@ static int NormalizeWidth(int width)
     return width;
 }
 
-/* -1 = not read yet. The launch mode and resolution are read once:
-   a change in the settings takes effect from the next launch. */
+/* -1 = not read yet. The mode and resolution in use: read at the start, and again when a
+   change in the settings is applied (DisplayActivatePendingSettings). */
 static int s_display_mode = -1;
 static int s_display_w;
 static int s_display_h;
@@ -130,7 +146,7 @@ static char s_video_config_note[200];
 
 /* Our own string compare and trim: the hybrid has a static UCRT without its own
    initialization (removed-crt-init), its _stricmp/strcspn may crash. */
-static bool SameTextAscii(const char* a, const char* b)
+bool SameTextAscii(const char* a, const char* b)
 {
     for (;; ++a, ++b) {
         char x = *a >= 'A' && *a <= 'Z' ? static_cast<char>(*a + 32) : *a;
@@ -211,7 +227,8 @@ void DisplayDesktopWorkArea(RECT* work)
 }
 
 /* A framed window must fit in the work area: otherwise the bottom of the game goes
-   under the taskbar. If it does not fit - shrink it, keeping the aspect ratio. */
+   under the taskbar. If it does not fit - shrink it, keeping the aspect ratio: that of the
+   canvas its size asks for, so that rounding to whole pixels does not ask for another one. */
 static void FitWindowClient(int* width, int* height)
 {
     RECT work;
@@ -223,11 +240,10 @@ static void FitWindowClient(int* width, int* height)
     if (max_w < 640 || max_h < 480 || (*width <= max_w && *height <= max_h)) {
         return;
     }
-    const double scale_w = static_cast<double>(max_w) / *width;
-    const double scale_h = static_cast<double>(max_h) / *height;
-    const double scale = scale_w < scale_h ? scale_w : scale_h;
-    *width = static_cast<int>(*width * scale) & ~1;
-    *height = static_cast<int>(*height * scale) & ~1;
+    const int canvas_w = CanvasWidthForOutput(*width, *height);
+    const int height_for_width = max_w * W8_GAME_H / canvas_w;
+    *height = (max_h < height_for_width ? max_h : height_for_width) & ~1;
+    *width = (*height * canvas_w / W8_GAME_H) & ~1;
 }
 
 static void ReadDisplayResolution(const char* ini, int mode, int* width, int* height)
@@ -305,33 +321,31 @@ int CanvasWidthForOutput(int width, int height)
     if (!SameTextAscii(value, "auto") && value[0] != '\0') {
         return NormalizeWidth(atoi(value));
     }
-    /* auto: the canvas has the output's aspect ratio. The widths with prepared art (3:2, 16:10,
-       16:9, 21:9, 32:9) are close enough up to 7 %: the nearest of them is taken, and the picture
-       is stretched by the rest. 1366x768, 2560x1080 and 3440x1440 differ by 1 % at most; shapes
-       in between (5:3, 17:9, 1024x600) keep the canvas they had before the ultrawide ones came,
-       with its whole panels instead of ones put together from repeated slices. */
-    static const int prepared[] = {W8_GAME_W, 720, 768, 856, 1144, W8_CANVAS_MAX_W};
-    const double exact = static_cast<double>(W8_GAME_H) * width / (height > 0 ? height : 1);
-    int nearest = 0;
-    double nearest_off = 0.07;
-    for (int index = 0; index < static_cast<int>(sizeof(prepared) / sizeof(prepared[0])); ++index) {
-        double off = exact / prepared[index] - 1.0;
-        if (off < 0) {
-            off = -off;
-        }
-        if (off < nearest_off) {
-            nearest = prepared[index];
-            nearest_off = off;
-        }
+    /* auto: the canvas has the output's aspect ratio, rounded up to the next even number. */
+    const int half = CeilDiv(static_cast<long long>(W8_GAME_H) * width, 2LL * (height > 0 ? height : 1));
+    return NormalizeWidth(2 * half);
+}
+
+void CanvasViewInOutput(int output_w, int output_h, W8CanvasView* view)
+{
+    /* 480 * w / h canvas pixels fit across an output at the scale h / 480. Compared below as
+       480 * w against canvas pixels * h, in whole numbers. */
+    const long long across = static_cast<long long>(W8_GAME_H) * output_w;
+    view->width = output_w;
+    view->height = output_h;
+    if (across > static_cast<long long>(g_canvas_w) * output_h) {
+        /* wider than the canvas: bars left and right */
+        view->width = FloorDiv(static_cast<long long>(g_canvas_w) * output_h, W8_GAME_H);
+    } else if (across <= static_cast<long long>(g_canvas_w - 2) * output_h) {
+        /* narrower by more than the rounding up to an even number: bars above and below */
+        view->height = CeilDiv(across, g_canvas_w);
     }
-    if (nearest != 0) {
-        return nearest;
+    view->left = (output_w - view->width) / 2;
+    view->top = (output_h - view->height) / 2;
+    view->first = 0.0;
+    if (view->height > 0) {
+        view->first = (g_canvas_w - static_cast<double>(W8_GAME_H) * view->width / view->height) / 2;
     }
-    if (exact >= W8_CANVAS_MAX_W) {
-        return W8_CANVAS_MAX_W;
-    }
-    /* to the nearest multiple of 8 (NormalizeWidth itself rounds up) */
-    return NormalizeWidth(static_cast<int>(exact) - W8_DIRTY_CELL / 2 + 1);
 }
 
 void DisplayPendingSettings(int* mode, int* width, int* height)
@@ -643,10 +657,11 @@ void DisplaySetViewDistanceUnlimited(bool unlimited)
 
 struct W8HudAspectName {
     const char* name; /* in the ini */
-    int width;        /* of a canvas of that shape */
+    int width;        /* of the widest canvas of that shape: the screens sold as 21:9 are 1138
+                         (2560x1080), 1148 (3440x1440) and 1152 (3840x1600) wide */
 };
 static const W8HudAspectName kHudAspects[] = {
-    {"auto", W8_CANVAS_MAX_W}, {"4:3", W8_GAME_W}, {"16:9", W8_WINDOW_MAX_W}, {"21:9", 1144}};
+    {"auto", W8_CANVAS_MAX_W}, {"4:3", W8_GAME_W}, {"16:9", W8_WINDOW_MAX_W}, {"21:9", 1152}};
 enum { W8_HUD_ASPECTS = sizeof(kHudAspects) / sizeof(kHudAspects[0]) };
 
 static int s_max_hud_aspect = -1; /* not read yet */
@@ -750,6 +765,40 @@ void CanvasLimitFrameRate(void)
     next_frame.QuadPart += period;
 }
 
+/* The one place that sets the canvas: W for an output of this size and everything counted
+   from it. At the start (CanvasInitialize) and when the settings ask for a screen of another
+   shape while the game runs (Video2.cpp, VideoApplyWaitingDisplaySettings). */
+void CanvasSetForOutput(int output_w, int output_h)
+{
+    g_canvas_w = CanvasWidthForOutput(output_w, output_h);
+    g_canvas_ox = (g_canvas_w - W8_GAME_W) / 2;
+    g_canvas_cols = (g_canvas_w + W8_DIRTY_CELL - 1) / W8_DIRTY_CELL;
+    g_canvas_cells = g_canvas_cols * W8_CANVAS_ROWS;
+    s_draw_origin = g_canvas_ox; /* 2D is drawn into the centered window */
+}
+
+/* The canvas line of the log: at the start and after every change. */
+static void FormatCanvasLine(char* text, size_t size)
+{
+    char ini[MAX_PATH];
+    char value[64];
+    PathNextToExe("wiz8wide.ini", ini, sizeof(ini));
+    /* The Width value as written; CanvasWidthForOutput turned it into W. */
+    GetPrivateProfileStringA("Canvas", "Width", "auto", value, sizeof(value), ini);
+    _snprintf(text, size,
+              "[Canvas] Width=%s -> W=%d, ox=%d, grid %dx%d; HorPlus=%d; MouseScale=%d", value,
+              g_canvas_w, g_canvas_ox, g_canvas_cols, W8_CANVAS_ROWS, s_hor_plus ? 1 : 0,
+              s_mouse_scale ? 1 : 0);
+    text[size - 1] = '\0';
+}
+
+void CanvasLogSize(void)
+{
+    char text[256];
+    FormatCanvasLine(text, sizeof(text));
+    CanvasLogLine(text);
+}
+
 void CanvasInitialize(void)
 {
     if (s_initialized) {
@@ -762,17 +811,16 @@ void CanvasInitialize(void)
 
     char ini[MAX_PATH];
     char log_path[MAX_PATH];
-    char value[64];
     char text[256];
     PathNextToExe("wiz8wide.ini", ini, sizeof(ini));
     PathNextToExe("wiz8wide.log", log_path, sizeof(log_path));
     FILE* log = fopen(log_path, "w");
 
-    /* The Width value as written, for the log; CanvasWidthForOutput turns it into W. */
-    GetPrivateProfileStringA("Canvas", "Width", "auto", value, sizeof(value), ini);
     s_hor_plus = GetPrivateProfileIntA("Canvas", "HorPlus", 1, ini) != 0;
-    /* -1 = key not set: decided below, once the width is known. */
-    int mouse_scale = GetPrivateProfileIntA("Canvas", "MouseScale", -1, ini);
+    /* On every canvas, 640 too: a 4:3 window or monitor is as a rule larger than 640 x 480, and
+       without the conversion the pointer is too fast there and off the picture in most of a
+       window. Where the output is just 640 x 480 the conversion changes nothing. */
+    s_mouse_scale = GetPrivateProfileIntA("Canvas", "MouseScale", 1, ini) != 0;
 
     int out_w;
     int out_h;
@@ -780,21 +828,7 @@ void CanvasInitialize(void)
     ReadOutputSize(&out_w, &out_h, &source);
     double aspect = static_cast<double>(out_w) / out_h;
 
-    const int width = CanvasWidthForOutput(out_w, out_h);
-
-    g_canvas_w = width;
-    g_canvas_ox = (width - W8_GAME_W) / 2;
-    g_canvas_cols = width / W8_DIRTY_CELL;
-    g_canvas_cells = g_canvas_cols * W8_CANVAS_ROWS;
-    s_draw_origin = g_canvas_ox; /* 2D is drawn into the centered window */
-    /* By default mouse scaling is on for a wide canvas and in full screen: there the
-       render driver (srDD_D3D11, FullscreenPresent=borderless) keeps the monitor's own
-       mode and shows the picture with black bars, so screen pixels no longer match the
-       game's. In a W = 640 window or borderless the mouse works exactly as in the
-       original (regression reference). */
-    s_mouse_scale = mouse_scale < 0
-                        ? (g_canvas_w > W8_GAME_W || DisplayModeSetting() == W8_DISPLAY_FULLSCREEN)
-                        : (mouse_scale != 0);
+    CanvasSetForOutput(out_w, out_h);
 
     _snprintf(text, sizeof(text), "ini: %s", ini);
     text[sizeof(text) - 1] = '\0';
@@ -802,11 +836,7 @@ void CanvasInitialize(void)
     _snprintf(text, sizeof(text), "output %dx%d (%s), aspect %.3f", out_w, out_h, source, aspect);
     text[sizeof(text) - 1] = '\0';
     CanvasLog(log, text);
-    _snprintf(text, sizeof(text),
-              "[Canvas] Width=%s -> W=%d, ox=%d, grid %dx%d; HorPlus=%d; MouseScale=%d", value,
-              g_canvas_w, g_canvas_ox, g_canvas_cols, W8_CANVAS_ROWS, s_hor_plus ? 1 : 0,
-              s_mouse_scale ? 1 : 0);
-    text[sizeof(text) - 1] = '\0';
+    FormatCanvasLine(text, sizeof(text));
     CanvasLog(log, text);
     {
         /* Full screen: the output is opened in a display mode of the chosen size, and how
@@ -900,22 +930,6 @@ bool CanvasMouseScaleEnabled(void)
     return s_mouse_scale;
 }
 
-/* Division rounding down (in C++ `/` rounds toward zero, but for -0.5 pixel
-   we need -1, otherwise the left edge is "sticky"). */
-static int FloorDiv(long long a, long long b)
-{
-    long long q = a / b;
-    if ((a % b != 0) && ((a < 0) != (b < 0))) {
-        --q;
-    }
-    return static_cast<int>(q);
-}
-
-static int CeilDiv(long long a, long long b)
-{
-    return -FloorDiv(-a, b);
-}
-
 /* The size of the display mode the output is open in (0 = none: a window or borderless),
    which the render driver fits into the window: set by Video2.cpp's OpenRendererWindow
    while that output is open, also for a full screen entered from Mode=window (the
@@ -929,91 +943,144 @@ void CanvasSetScaledOutputSize(int width, int height)
     s_scaled_output_h = height;
 }
 
-/* Where the canvas is shown in the game window's client area: normally the whole client
+/* Where the render output is shown in the game window's client area: normally the whole client
    area. In full screen the render driver (srDD_D3D11, FullscreenPresent=borderless, its
    default) keeps the monitor's own mode and fits the game's mode into the window keeping
    the proportions, with black bars (1920x1080 on a 2560x1600 monitor: 2560x1440 at
-   y = 80), so the picture is the centered rectangle of the mode's aspect ratio: the same
-   arithmetic as the driver's fullscreenFitRect. There are bars only while the output is
+   y = 80), so the output is the centered rectangle of the mode's aspect ratio: the same
+   arithmetic as the driver's fullscreenFitRect. There are such bars only while the output is
    open in a display mode (CanvasSetScaledOutputSize, set by OpenRendererWindow): the ini's
    Mode=fullscreen alone does not mean them (after the full-screen key the game runs in a
-   framed window, its picture the whole client area). When the driver switches the monitor
+   framed window, its output the whole client area). When the driver switches the monitor
    instead (FullscreenPresent=modeswitch or exclusive in its ini), the window has the mode's
-   size and the rectangle is the whole client area again. Without the bars the result is the
-   whole client area. */
-static bool OutputRect(int* left, int* top, int* width, int* height)
+   size and the rectangle is the whole client area again. */
+struct W8ShownOutput {
+    int left, top, width, height; /* in the client area */
+    int output_w, output_h;       /* the size it is drawn in */
+    W8CanvasView view;            /* the canvas in the output */
+};
+
+static bool ShownOutput(W8ShownOutput* shown)
 {
     RECT client;
     if (ghWindow == 0 || !GetClientRect(ghWindow, &client) || client.right <= 0 ||
         client.bottom <= 0) {
         return false;
     }
-    *left = 0;
-    *top = 0;
-    *width = client.right;
-    *height = client.bottom;
-    if (s_scaled_output_w > 0) {
-        const int mode_w = s_scaled_output_w;
-        const int mode_h = s_scaled_output_h;
-        if (mode_w > 0 && mode_h > 0) {
-            if (static_cast<long long>(client.right) * mode_h >
-                static_cast<long long>(client.bottom) * mode_w) {
-                *width = static_cast<int>(static_cast<long long>(client.bottom) * mode_w / mode_h);
-                *left = (client.right - *width) / 2; /* bars left and right */
-            } else {
-                *height = static_cast<int>(static_cast<long long>(client.right) * mode_h / mode_w);
-                *top = (client.bottom - *height) / 2; /* bars top and bottom */
-            }
+    shown->left = 0;
+    shown->top = 0;
+    shown->width = client.right;
+    shown->height = client.bottom;
+    shown->output_w = client.right;
+    shown->output_h = client.bottom;
+    const int mode_w = s_scaled_output_w;
+    const int mode_h = s_scaled_output_h;
+    if (mode_w > 0 && mode_h > 0) {
+        shown->output_w = mode_w;
+        shown->output_h = mode_h;
+        if (static_cast<long long>(client.right) * mode_h >
+            static_cast<long long>(client.bottom) * mode_w) {
+            shown->width = static_cast<int>(static_cast<long long>(client.bottom) * mode_w / mode_h);
+            shown->left = (client.right - shown->width) / 2; /* bars left and right */
+        } else {
+            shown->height = static_cast<int>(static_cast<long long>(client.right) * mode_h / mode_w);
+            shown->top = (client.bottom - shown->height) / 2; /* bars top and bottom */
         }
     }
+    CanvasViewInOutput(shown->output_w, shown->output_h, &shown->view);
+    return shown->width > 0 && shown->height > 0 && shown->view.width > 0 && shown->view.height > 0;
+}
+
+bool CanvasPictureRect(int* left, int* top, int* width, int* height)
+{
+    W8ShownOutput shown;
+    if (!ShownOutput(&shown)) {
+        return false;
+    }
+    /* edges, not sizes, are scaled */
+    const long long w = shown.width;
+    const long long h = shown.height;
+    const W8CanvasView& view = shown.view;
+    *left = shown.left + static_cast<int>(view.left * w / shown.output_w);
+    *top = shown.top + static_cast<int>(view.top * h / shown.output_h);
+    *width = shown.left + static_cast<int>((view.left + view.width) * w / shown.output_w) - *left;
+    *height = shown.top + static_cast<int>((view.top + view.height) * h / shown.output_h) - *top;
     return true;
 }
 
-bool CanvasOutputRect(int* left, int* top, int* width, int* height)
+/* One axis of the way from a client area pixel s to a canvas pixel, in whole numbers:
+   canvas = (scale * (s - origin) + offset) / divisor, rounded down. */
+struct W8AxisMap {
+    long long origin, scale, offset, divisor;
+};
+
+static int AxisToCanvas(const W8AxisMap& map, int s)
 {
-    return OutputRect(left, top, width, height);
+    return FloorDiv(map.scale * (s - map.origin) + map.offset, map.divisor);
+}
+
+/* A client area point inside canvas cell c: its middle if possible (then
+   small mouse movements accumulate instead of being lost on "cursor back to center"
+   during mouse look), otherwise the left edge of the cell (ceil). */
+static int AxisToScreen(const W8AxisMap& map, int c)
+{
+    const int origin = static_cast<int>(map.origin);
+    const int s =
+        origin + FloorDiv((2LL * c + 1) * map.divisor - 2 * map.offset, 2 * map.scale);
+    if (AxisToCanvas(map, s) == c) {
+        return s;
+    }
+    return origin + CeilDiv(c * map.divisor - map.offset, map.scale);
+}
+
+static bool MouseAxes(W8AxisMap* x, W8AxisMap* y)
+{
+    W8ShownOutput shown;
+    if (!s_mouse_scale || !ShownOutput(&shown)) {
+        return false;
+    }
+    /* output x = (s - left) * output_w / width; canvas x = first + (output x - view.left) * 480 /
+       view.height, where first = (W * view.height - 480 * view.width) / (2 * view.height): all of
+       it over 2 * view.height * width. The y axis has no part out of sight. */
+    const W8CanvasView& view = shown.view;
+    const long long doubled = 2LL * W8_GAME_H;
+    x->origin = shown.left;
+    x->scale = doubled * shown.output_w;
+    x->divisor = 2LL * view.height * shown.width;
+    x->offset = (static_cast<long long>(g_canvas_w) * view.height -
+                 static_cast<long long>(W8_GAME_H) * view.width - doubled * view.left) *
+                shown.width;
+    y->origin = shown.top;
+    y->scale = doubled * shown.output_h;
+    y->divisor = 2LL * view.height * shown.height;
+    y->offset = -doubled * view.top * shown.height;
+    return true;
 }
 
 void CanvasScreenToCanvas(int screen_x, int screen_y, int* canvas_x, int* canvas_y)
 {
-    int out_x;
-    int out_y;
-    int out_w;
-    int out_h;
-    if (!s_mouse_scale || !OutputRect(&out_x, &out_y, &out_w, &out_h)) {
+    W8AxisMap x;
+    W8AxisMap y;
+    if (!MouseAxes(&x, &y)) {
         *canvas_x = screen_x;
         *canvas_y = screen_y;
         return;
     }
-    *canvas_x = FloorDiv(static_cast<long long>(screen_x - out_x) * g_canvas_w, out_w);
-    *canvas_y = FloorDiv(static_cast<long long>(screen_y - out_y) * W8_GAME_H, out_h);
-}
-
-/* A screen point inside canvas cell c: its middle if possible (then
-   small mouse movements accumulate instead of being lost on "cursor back to center"
-   during mouse look), otherwise the left edge of the cell (ceil). */
-static int CanvasAxisToScreen(int c, int canvas_extent, int out_extent)
-{
-    int s = FloorDiv((2LL * c + 1) * out_extent, 2LL * canvas_extent);
-    if (FloorDiv(static_cast<long long>(s) * canvas_extent, out_extent) == c) {
-        return s;
-    }
-    return CeilDiv(static_cast<long long>(c) * out_extent, canvas_extent);
+    *canvas_x = AxisToCanvas(x, screen_x);
+    *canvas_y = AxisToCanvas(y, screen_y);
 }
 
 void CanvasCanvasToScreen(int canvas_x, int canvas_y, int* screen_x, int* screen_y)
 {
-    int out_x;
-    int out_y;
-    int out_w;
-    int out_h;
-    if (!s_mouse_scale || !OutputRect(&out_x, &out_y, &out_w, &out_h)) {
+    W8AxisMap x;
+    W8AxisMap y;
+    if (!MouseAxes(&x, &y)) {
         *screen_x = canvas_x;
         *screen_y = canvas_y;
         return;
     }
-    *screen_x = out_x + CanvasAxisToScreen(canvas_x, g_canvas_w, out_w);
-    *screen_y = out_y + CanvasAxisToScreen(canvas_y, W8_GAME_H, out_h);
+    *screen_x = AxisToScreen(x, canvas_x);
+    *screen_y = AxisToScreen(y, canvas_y);
 }
 
 bool CanvasMouseMapActive(void)

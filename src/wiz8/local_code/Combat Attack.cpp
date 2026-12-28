@@ -3447,6 +3447,7 @@ W8Missile* FireMissileSourceToTarget(int missile_type, W8TargetSource* source, W
         } else if (source->point_source == 0) {
             position_ok = monster->GetSpellPosition(&source_position);
         } else {
+            /* The original's bug; OriginalFixes.cpp, fix 8, patches it in the exe. */
             position_ok = missile_type;
         }
         if (position_ok == 0) {

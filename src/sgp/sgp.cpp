@@ -143,6 +143,25 @@ INT32 FAR PASCAL WindowProcedure(HWND hWindow, UINT16 Message, WPARAM wParam, LP
 
         lpWindow = (LPRECT)lParam;
 
+        /* mod: the picture fills the client area, so its shape is kept, not the shape of the
+           window with its frame: the frame comes off here and goes back on below */
+        RECT frame = {0, 0, 0, 0};
+        {
+            RECT client;
+            if (GetWindowRect(hWindow, &frame) && GetClientRect(hWindow, &client)) {
+                POINT origin = {0, 0};
+                ClientToScreen(hWindow, &origin);
+                frame.left = origin.x - frame.left;
+                frame.top = origin.y - frame.top;
+                frame.right -= origin.x + client.right;
+                frame.bottom -= origin.y + client.bottom;
+            }
+            lpWindow->left += frame.left;
+            lpWindow->top += frame.top;
+            lpWindow->right -= frame.right;
+            lpWindow->bottom -= frame.bottom;
+        }
+
         iWidth = lpWindow->right - lpWindow->left;
         iHeight = lpWindow->bottom - lpWindow->top;
         iX = (lpWindow->left + lpWindow->right) / 2;
@@ -187,7 +206,7 @@ INT32 FAR PASCAL WindowProcedure(HWND hWindow, UINT16 Message, WPARAM wParam, LP
 
         // Calculate width as a factor of height
         if (fWidthByHeight) {
-            /* mod: canvas aspect (W x 480), not 4:3 - else dragging squashes the wide canvas */
+            /* mod: canvas aspect (W x 480), not 4:3 - else the wide canvas gets black bars */
             iWidth = iHeight * g_canvas_w / SCREEN_HEIGHT;
             //				lpWindow->left = iX - iWidth/2;
             //				lpWindow->right = iX + iWidth / 2;
@@ -197,11 +216,15 @@ INT32 FAR PASCAL WindowProcedure(HWND hWindow, UINT16 Message, WPARAM wParam, LP
                 lpWindow->right = lpWindow->left + iWidth;
         } else // Calculate height as a factor of width
         {
-            iHeight = iWidth * SCREEN_HEIGHT / g_canvas_w;
+            iHeight = (iWidth * SCREEN_HEIGHT + g_canvas_w - 1) / g_canvas_w; /* mod: W x 480 */
             //				lpWindow->top = iY - iHeight/2;
             //				lpWindow->bottom = iY + iHeight/2;
             lpWindow->bottom = lpWindow->top + iHeight;
         }
+        lpWindow->left -= frame.left;
+        lpWindow->top -= frame.top;
+        lpWindow->right += frame.right;
+        lpWindow->bottom += frame.bottom;
 
     } break;
 

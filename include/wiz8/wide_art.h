@@ -52,17 +52,24 @@ bool WideFullscreenArtOnCanvas(void);
 /* "Stone wings" (2026-10-12): for UI windows made of marble panels
    (inventory and stats - the CAMP screen, character and party creation,
    map, options and saves, journal)
-   the side bars are covered with marble instead of black, from the pair
-   Data\Wide\WideFrame_<W>.sti (16 bit, W x 480; only the bars x < ox and
-   x >= ox + 640 are used). Options, saves and the journal stop at 16:9: beside them, on a
-   canvas wider than 856, the pair is Data\Wide\WideFrame856_<W>.sti. The 1144 and 1704 files
-   have a stone relief in the middle of each wing; another canvas wider than 856 gets the
-   plain marble of the 1708 file, so no relief is ever cut. Called from GameLoop every frame
+   the side bars are covered with marble instead of black (ComposeWideWings). Options, saves and
+   the journal stop at 16:9: on a canvas wider than 856 the bars beside them are narrower than
+   those beside a 640 window. Called from GameLoop every frame
    before the screen's frame: draws if the screen is in the list, it leaves bars at the sides,
    there is no wide background and the wings are not there yet or were wiped
    (CanvasSideBarsClearCount). No file or W = 640 - nothing. ReleaseWideFullscreenArt removes
    them on a screen change. */
 void UpdateWideSideWings(int screen);
+
+/* The marble for bars of any width (WideWings.cpp): the outer `bar` columns on both sides of a
+   picture `width` x 480 in the SGP surface format, the rest is left alone. Composed out of the
+   marble Data\Wide\WideWall.sti and the game's own moulding and dragon; what the bar has no
+   room for is left out. false - no marble. */
+bool ComposeWideWings(unsigned short* pixels, int width, int bar);
+
+/* The same moulding without the marble and its shade, the rest see-through (0): the frame round
+   the world beside a HUD narrower than the canvas. false - no such picture in the game. */
+bool ComposeWideHudFrame(unsigned short* pixels, int width, int bar);
 
 /* The wings darken together with the screen. The character screen darkens its whole 640
    window while a voice sample plays (the original shades the window when the sample is
@@ -88,30 +95,31 @@ bool DrawWideMarbleGap(int left, int top, int right, int bottom, int brightness,
    rectangle [src_left, src_left + width) x [src_top, src_top + height) to the canvas
    point (dst_left, dst_top), bypassing the 640 window and clipping. For prepared art where
    one W x 480 image holds several pieces (slots of the lockpick panel, 2026-10-16).
-   art_width: the width of the image, i.e. which file of the pair: <name>_<art_width>.sti.
+   art_width: the width of the image, i.e. which file: <name>_<art_width>.sti.
    false - no pair. */
 bool DrawWideArtPiece(const char* path, int art_width, int src_left, int src_top, int width,
                       int height, int dst_left, int dst_top);
 
-/* Carved stone from Data\Wide\HudGaps_<W>.sti (wiz8-widescreen scripts/art/hud_gaps.py): it
-   closes the gaps between the edge parts of the main screen's HUD and its middle on a canvas
-   wider than 16:9. The rectangle [src_left, src_left + width) x [top, top + height) of the
-   W x 480 image goes to the canvas point (dst_left, top). false - no file. */
+/* Carved stone from Data\Wide\HudGaps_1708.sti and HudNiche_1708.sti (wiz8-widescreen
+   scripts/art/hud_gaps.py): it closes the gaps between the edge parts of the main screen's HUD and
+   its middle on a canvas wider than 16:9. The files are made for the widest canvas; for another one
+   the niches are narrowed inside, empty where the dragon has no room, and the stone of the bottom
+   line and the roof ends earlier. The rectangle [src_left, src_left + width) x [top, top + height)
+   of the W x 480 image goes to the canvas point (dst_left, top). false - no file. */
 bool DrawWideHudGap(int src_left, int top, int width, int height, int dst_left);
 
 /* The frame round the world beside a HUD narrower than the canvas (canvas.h DisplayMaxHudAspect):
-   Data\Wide\HudFrame_1704.sti (wiz8-widescreen scripts/art/hud_frame.py), W8_CANVAS_MAX_W x 480 in
-   the SGP surface format, alpha bit clear = see-through. One file for every canvas: its left part
-   lies at the canvas's left edge, its right part at the right one (Video2.cpp DrawHudFrame).
-   0 - no file. */
+   W x 480 in the SGP surface format, alpha bit clear = see-through (ComposeWideHudFrame; drawn by
+   Video2.cpp, DrawHudFrame). 0 - none. */
 const unsigned short* FindWideHudFrame(void);
 
 /* A stretched catalog image without seams (2026-10-16, the owner saw the seams
    of repeated slices at turned-up brightness). Prepared art
-   Data\Wide\Stretch\S<object hex>_<frame>_<image>_<W>.sti (wiz8-widescreen scripts/art/stretch_quilt.py):
-   at x [0, width + 2*ox), y from 0 lies the image stretched the same way as in
-   DrawCatalogImageWide (left part, middle 2*ox, right part), but the middle is
-   stitched from pieces of the image itself along an uneven line, rather than by repeating a slice.
+   Data\Wide\Stretch\S<object hex>_<frame>_<image>_856.sti (wiz8-widescreen
+   scripts/art/stretch_panels.py): the image grows the same way as in DrawCatalogImageWide (its left
+   end stays, its right end lies 2*ox further right), but between them its own stone goes on, rather
+   than a repeated slice. There is one file, 856 x 960, for every canvas: the panel at its widest,
+   and under it the right end that is laid over it (WideArt.cpp, LoadStrip).
    Drawn onto the canvas at (left, top); 0 - transparent; clipping [clip_*) - in
    640-window coordinates by the same column rule as for the slice repeat.
    false - no prepared art (then the old repeat is drawn). */

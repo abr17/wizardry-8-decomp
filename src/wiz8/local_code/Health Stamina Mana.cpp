@@ -255,18 +255,22 @@ void RestorePartyStaminaByDice(unsigned char count, unsigned char sides, short b
     }
 }
 
-/* Spend spell points from one realm. Spending more than is left is a caller
-   error rather than something to clamp. */
+/* Spend spell points from one realm. In the original spending more than is left is a caller
+   error (an assertion) rather than something to clamp. */
 // FUNCTION: WIZ8 0x0052b480
 void SpendCharacterSpellPoints(int party_slot, W8SpellRealm realm, int amount)
 {
     W8Character* character = &g_status.buffers.Char[party_slot];
 
+    /* Mod fix (original's bug, always on): the assertion "pPC->iSPLeft[uiRealm] >= (INT32) uiSPs"
+       closed the game here. A spell is paid for after it has worked, and one that backfires on its
+       caster can take the caster's spell points first (Remove Curse on a hexed party): then less
+       is left than the price. The caster pays what is left, the rule that
+       DrainCharacterSpellPoints and DrainCharacterRealmSpellPoints follow. */
+    if (character->iSPLeft[realm] < amount) {
+        amount = character->iSPLeft[realm] > 0 ? character->iSPLeft[realm] : 0;
+    }
     if (amount != 0) {
-        if (character->iSPLeft[realm] < amount) {
-            srAssertFail("pPC->iSPLeft[uiRealm] >= (INT32) uiSPs", HEALTH_STAMINA_MANA_CPP, 1067,
-                         0);
-        }
         character->iSPLeft[realm] -= amount;
         RequestPartySlotRedraw(party_slot);
     }

@@ -941,6 +941,19 @@ void StartCharacterItemUse(int party_slot)
 
     if (!gXStatus.fCombatMode) {
         AimAtTarget(party_slot, &row->item_target, W8_TARGETING_CONTEXT_CURRENT);
+        /* Mod fix (original's bug, always on): out of combat ChooseAction uses the item at once.
+           The last of a stack is then gone, and the checks below read the empty record
+           (GetItemSpell asserts, PC Item.cpp 4003) or, in the party pool, the next item. So the
+           target is checked first; after the use there is nothing to fall back to. */
+        const bool target_valid =
+            IsSpellTargetStillValidIn(party_slot, GetItemSpell(row->item_detail.item_use.item),
+                                      W8_TARGETING_CONTEXT_ITEM);
+        ChooseAction(party_slot, W8_ACTION_USE_ITEM, -1, &row->item_detail, false, 1);
+        AimAtTarget(party_slot, &saved_target, W8_TARGETING_CONTEXT_CURRENT);
+        if (target_valid) {
+            StartBreathCycle(party_slot, false);
+        }
+        return;
     }
     ChooseAction(party_slot, W8_ACTION_USE_ITEM, -1, &row->item_detail, false, 1);
     AimAtTarget(party_slot, &saved_target, W8_TARGETING_CONTEXT_CURRENT);

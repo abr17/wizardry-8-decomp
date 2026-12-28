@@ -171,6 +171,7 @@ set(WIZ8_SOURCE_UNITS
     src/wiz8/engine_code/Video2.cpp
     src/wiz8/engine_code/Canvas.cpp
     src/wiz8/engine_code/WideArt.cpp
+    src/wiz8/engine_code/WideWings.cpp
     src/wiz8/character_skills.cpp
     src/wiz8/fact_state.cpp
     src/wiz8/engine_code/MonsterLight.cpp

@@ -4817,6 +4817,11 @@ void RequestRefreshPartyState(void)
 void FallbackFromUnreachableAction(int party_slot)
 {
     W8PartySlotRow* row = &g_status.buffers.XChar[party_slot];
+    /* Mod fix (original's bug, always on): "Cast last spell" and the breath come here out of
+       combat too, when the target is gone after the action; there is no combat state then. */
+    if (g_combat_state == 0) {
+        return;
+    }
     if (!row->fOccupied || g_combat_state->characters[party_slot].dead) {
         return;
     }
@@ -8227,6 +8232,8 @@ bool AttemptNpcItemTrade(W8ItemInstance* item, unsigned char quantity, int index
     if (result == W8_ITEM_THEFT_CAUGHT) {
         QueueNpcScriptLine(0x17, false, false, false);
         SetNpcDispositionBand(g_npc_interaction_state->dialogue_npc, W8_NPC_BAND_NEUTRAL);
+        /* The original's bug (operation and faction swapped); OriginalFixes.cpp, fix 9, patches
+           it in the exe. */
         ApplyFactionChange(3, g_npc_interaction_state->dialogue_npc->record->faction, 1, -5);
         CloseNpcDialogueOptionLayout();
         ShowNpcDialogueTopicMenu();

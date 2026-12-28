@@ -71,6 +71,7 @@
 #include "soundman.h"
 #include "vobject.h"
 #include "vobject_blitters.h"
+#include "line.h"
 #include "vsurface.h"
 #include "wiz8/local_code/ControlsRect.h"
 
@@ -210,7 +211,7 @@ srColorSurface* g_mouse_surface;
 srMaterial* g_blit_material;
 // GLOBAL: WIZ8 0x654adc
 /* Wide canvas: retail 0x12c0 = 80x60 cells; sized for the widest canvas
-   (213x60), only g_canvas_cells entries are used. */
+   (214x60), only g_canvas_cells entries are used. */
 srNode* g_surface_nodes[W8_CANVAS_MAX_CELLS];
 // GLOBAL: WIZ8 0x6595dc
 int g_surface_opaque_shader_bits;
@@ -340,23 +341,70 @@ static bool IsWorldViewWidened(void)
     return fabs(span - wide) <= 1e-3 * fabs(wide);
 }
 
-/* A 640-space rectangle (left, top, right, bottom) in renderer output pixels:
-   retail scaled x by width/640; the canvas adds the window offset and scales by
-   width/W. `widen` stretches it over the full canvas width (Hor+). The integer
-   arithmetic is retail's (unsigned, width not right edge), so W = 640 gives the
-   same numbers. */
-static void MapRectToOutput(int left, int top, int right, int bottom, w8_ulong width,
-                            w8_ulong height, bool widen, w8_ulong* out)
+/* Where the canvas is in the render output (canvas.h). */
+static W8CanvasView ViewInRendererOutput()
 {
-    if (widen) {
-        out[0] = 0;
-        out[2] = width;
-    } else {
-        out[0] = static_cast<w8_ulong>(left + g_canvas_ox) * width / g_canvas_w;
-        out[2] = static_cast<w8_ulong>(right - left) * width / g_canvas_w;
+    W8CanvasView view;
+    CanvasViewInOutput(static_cast<int>(g_gerd->getWidth()), static_cast<int>(g_gerd->getHeight()),
+                       &view);
+    return view;
+}
+
+/* A canvas column's left edge in pixels of the picture, rounded down: retail's x * width / 640,
+   counted from the first column in sight. Columns out of sight give the picture's edge. */
+static int ColumnToPicture(const W8CanvasView& view, int column)
+{
+    /* (column - first) * height / 480, over 960 because first is a half of whole numbers */
+    const long long scaled = static_cast<long long>(2 * column - g_canvas_w) * view.height +
+                             static_cast<long long>(W8_GAME_H) * view.width;
+    const int x = scaled <= 0 ? 0 : static_cast<int>(scaled / (2 * W8_GAME_H));
+    return x < view.width ? x : view.width;
+}
+
+/* Where a scene is drawn: a viewport in renderer output pixels, and the part of the camera's
+   view plane it shows (0 = the plane's left edge, 1 = its right one). A viewport that reaches the
+   canvas's edge loses there the part of a column that is out of sight, and its plane the same
+   part of its width: both ends stay exact, so the picture is not squeezed. */
+struct SceneWindow {
+    w8_ulong left, top, width, height;
+    double from, to;
+};
+
+/* A 640-space rectangle (left, top, right, bottom) as a scene's window. `widen` stretches it over
+   the full canvas width (Hor+). The integer arithmetic is retail's (width, not right edge), so
+   W = 640 gives the same numbers. */
+static SceneWindow MapRectToOutput(int left, int top, int right, int bottom, bool widen)
+{
+    const W8CanvasView view = ViewInRendererOutput();
+    const int first_column = widen ? 0 : left + g_canvas_ox;
+    const int end_column = widen ? g_canvas_w : right + g_canvas_ox;
+    const double last = g_canvas_w - view.first; /* the canvas x at the picture's right edge */
+    const double span = end_column - first_column;
+    SceneWindow window;
+    window.from = 0.0;
+    window.to = 1.0;
+    const int x = ColumnToPicture(view, first_column);
+    int width = static_cast<int>(static_cast<long long>(end_column - first_column) * view.height /
+                                 W8_GAME_H);
+    if (first_column < view.first) {
+        window.from = (view.first - first_column) / span;
+        width = ColumnToPicture(view, end_column);
     }
-    out[1] = static_cast<w8_ulong>(top) * height / 480;
-    out[3] = static_cast<w8_ulong>(bottom - top) * height / 480;
+    if (end_column > last) {
+        window.to = (last - first_column) / span;
+        width = view.width - x;
+    }
+    window.left = view.left + x;
+    window.top = view.top + static_cast<w8_ulong>(top) * view.height / W8_GAME_H;
+    window.width = width;
+    window.height = static_cast<w8_ulong>(bottom - top) * view.height / W8_GAME_H;
+    return window;
+}
+
+static SceneWindow WorldWindow()
+{
+    return MapRectToOutput(g_viewport.left, g_viewport.top, g_viewport.right, g_viewport.bottom,
+                           IsWorldViewWidened());
 }
 
 /* The world has been drawn over the whole canvas: black behind the HUD, as where the world is
@@ -374,23 +422,20 @@ static void ClearBehindHud(const srVector3T<float>& clear_color)
                                    {hud.left, view.bottom, hud.right, hud.bottom},
                                    {hud.left, view.top, view.left, view.bottom},
                                    {view.right, view.top, hud.right, view.bottom}};
-    const w8_ulong width = g_gerd->getWidth();
-    const w8_ulong height = g_gerd->getHeight();
+    const W8CanvasView picture = ViewInRendererOutput();
     g_gerd->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     for (int index = 0; index < 4; ++index) {
         /* edges, not widths, are mapped: the parts meet without a gap */
-        const w8_ulong left =
-            static_cast<w8_ulong>(parts[index].left + g_canvas_ox) * width / g_canvas_w;
-        const w8_ulong right =
-            static_cast<w8_ulong>(parts[index].right + g_canvas_ox) * width / g_canvas_w;
-        const w8_ulong top = static_cast<w8_ulong>(parts[index].top) * height / 480;
-        const w8_ulong bottom = static_cast<w8_ulong>(parts[index].bottom) * height / 480;
+        const int left = ColumnToPicture(picture, parts[index].left + g_canvas_ox);
+        const int right = ColumnToPicture(picture, parts[index].right + g_canvas_ox);
+        const int top = parts[index].top * picture.height / W8_GAME_H;
+        const int bottom = parts[index].bottom * picture.height / W8_GAME_H;
         if (right > left && bottom > top) {
-            g_gerd->setScissor(left, top, right - left, bottom - top);
+            g_gerd->setScissor(picture.left + left, picture.top + top, right - left, bottom - top);
             g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
         }
     }
-    g_gerd->setScissor(0, 0, width, height);
+    g_gerd->setScissor(0, 0, g_gerd->getWidth(), g_gerd->getHeight());
     g_gerd->setClearColor(clear_color.x, clear_color.y, clear_color.z, 1.0f);
 }
 
@@ -402,21 +447,37 @@ static void ClearBehindHud(const srVector3T<float>& clear_color)
    fade after the Dark Savant ending video. Once is enough: the driver keeps one target. */
 static bool s_clear_back_buffer_once;
 
+/* A rectangle of the renderer output (edges, not sizes) in the current clear color. */
+static void ClearOutputRect(int left, int top, int right, int bottom)
+{
+    if (right <= left || bottom <= top) {
+        return;
+    }
+    g_gerd->setViewPort(left, top, right - left, bottom - top);
+    g_gerd->setScissor(left, top, right - left, bottom - top);
+    g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
+}
+
 /* Paint the canvas side bars (outside the 640 window) black in the back buffer
    at the start of a frame. The 2D canvas is transparent there in game screens
    (alpha test on), so without this the bars would show whatever the previous
-   frames left behind. A widened world pass (Hor+) draws over them afterwards. */
+   frames left behind. A widened world pass (Hor+) draws over them afterwards.
+   The same for the output outside the canvas (black bars of a screen narrower than 4:3 or
+   wider than 32:9): nothing is ever drawn there. */
 static void ClearCanvasSideBars(const srVector3T<float>& clear_color)
 {
+    const int width = static_cast<int>(g_gerd->getWidth());
+    const int height = static_cast<int>(g_gerd->getHeight());
+    const W8CanvasView view = ViewInRendererOutput();
+    const bool black_bars = view.width < width || view.height < height;
     bool whole_back_buffer = CanvasWideLayoutActive();
     if (s_clear_back_buffer_once) {
         s_clear_back_buffer_once = false;
         whole_back_buffer = true;
-    } else if (g_canvas_ox <= 0) {
+    } else if (g_canvas_ox <= 0 && !black_bars) {
         return;
     }
-    w8_ulong width = g_gerd->getWidth();
-    w8_ulong height = g_gerd->getHeight();
+    g_gerd->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     if (whole_back_buffer) {
         /* The first frame after a video (above), at any canvas width. And
            layout A: the widened 3D view reaches into the bars, so they cannot
@@ -424,25 +485,14 @@ static void ClearCanvasSideBars(const srVector3T<float>& clear_color)
            and sky passes draw over their (widened) viewport afterwards, and
            any spot the opaque HUD leaves uncovered (a centered sub-screen in
            the wide bottom panel) is black rather than an old frame. */
-        g_gerd->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        g_gerd->setViewPort(0, 0, width, height);
-        g_gerd->setScissor(0, 0, width, height);
-        g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
-        g_gerd->setClearColor(clear_color.x, clear_color.y, clear_color.z, 1.0f);
-        return;
-    }
-    w8_ulong left_end = static_cast<w8_ulong>(g_canvas_ox) * width / g_canvas_w;
-    w8_ulong right_start = static_cast<w8_ulong>(g_canvas_ox + 640) * width / g_canvas_w;
-    g_gerd->setClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    if (left_end > 0) {
-        g_gerd->setViewPort(0, 0, left_end, height);
-        g_gerd->setScissor(0, 0, left_end, height);
-        g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
-    }
-    if (right_start < width) {
-        g_gerd->setViewPort(right_start, 0, width - right_start, height);
-        g_gerd->setScissor(right_start, 0, width - right_start, height);
-        g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
+        ClearOutputRect(0, 0, width, height);
+    } else {
+        const int left_end = view.left + ColumnToPicture(view, g_canvas_ox);
+        const int right_start = view.left + ColumnToPicture(view, g_canvas_ox + W8_GAME_W);
+        ClearOutputRect(0, 0, left_end, height);
+        ClearOutputRect(right_start, 0, width, height);
+        ClearOutputRect(left_end, 0, right_start, view.top);
+        ClearOutputRect(left_end, view.top + view.height, right_start, height);
     }
     g_gerd->setViewPort(0, 0, width, height);
     g_gerd->setScissor(0, 0, width, height);
@@ -567,6 +617,8 @@ void ResetVideoFrameState(void)
     InvalidateCanvas(0); /* wide canvas: whole W x 480 */
 }
 
+static bool MatchCanvasToFirstOutput(void);
+
 /* Brings the renderer up, shows the window and, when the INSPECTOR switch was
    given, loads that extension from the DLL subdirectory before returning to the
    original working directory. Each gate that fails returns straight out with
@@ -611,6 +663,9 @@ unsigned char InitializeVideoManager(HINSTANCE instance, unsigned short show_com
         return 0;
     }
     if (!InitializeVideoDevice()) {
+        return 0;
+    }
+    if (!MatchCanvasToFirstOutput()) {
         return 0;
     }
     InitializeRendererSceneObjects();
@@ -806,7 +861,7 @@ static void SetSettingsWindowClientRect(void)
    openWindow(mode)), as the original does, and the render driver decides how that mode is
    shown. The patch's driver, srDD_D3D11 (3DVideo.CFG line 1, Canvas.cpp), by default leaves
    the monitor in its own mode and scales the picture to fit it, keeping the proportions, with
-   black bars (FullscreenPresent=borderless in its ini; OutputRect in Canvas.cpp, which the
+   black bars (FullscreenPresent=borderless in its ini; ShownOutput in Canvas.cpp, which the
    mouse code follows, computes the same rectangle). It does so on Windows and under Wine
    alike, so the monitor never switches and nothing stays switched after a crash. Up to 1.0.2
    dgVoodoo did this on Windows, and under Wine the patch replaced srDD_DirectX7's flipFrame
@@ -824,8 +879,8 @@ static void NoteUnsupportedFullscreen(void)
     CanvasLogLine(text);
 }
 
-/* After a full-screen open: the mode's size for OutputRect, and the picture's place in
-   wiz8wide.log (the Linux bench's click640 reads the last such line). */
+/* After a full-screen open: the mode's size for the mouse (Canvas.cpp), and the picture's place
+   in wiz8wide.log (the Linux bench's click640 reads the last such line). */
 static void NoteFullscreenOutput(void)
 {
     CanvasSetScaledOutputSize(g_screen_width, g_screen_height);
@@ -837,7 +892,7 @@ static void NoteFullscreenOutput(void)
     int top = 0;
     int width = 0;
     int height = 0;
-    CanvasOutputRect(&left, &top, &width, &height);
+    CanvasPictureRect(&left, &top, &width, &height);
     char text[256];
     _snprintf(text, sizeof(text),
               "[Display] fullscreen %dx%d: scaled into %dx%d at (%d,%d) of the %dx%d window",
@@ -855,7 +910,12 @@ bool VideoFullscreenSizeSupported(int width, int height)
     return g_gerd->getDisplayMode(width, height, 32) != -1;
 }
 
-bool VideoApplyDisplaySettings(void)
+/* Mod: a screen of another shape was asked for; GameLoop applies it between two screens. */
+static bool s_display_settings_wait;
+
+static bool ResizeCanvas(void);
+
+static bool ApplyDisplaySettings(bool between_screens)
 {
     int old_mode = DisplayModeSetting();
     int old_w;
@@ -868,8 +928,8 @@ bool VideoApplyDisplaySettings(void)
     if (mode == W8_DISPLAY_BORDERLESS) {
         DisplayDesktopSize(&width, &height); /* not the monitor mode, if full screen right now */
     }
-    if (CanvasWidthForOutput(width, height) != g_canvas_w) {
-        return false; /* a different aspect ratio - a different canvas, only with a restart */
+    if (CanvasWidthForOutput(width, height) != g_canvas_w && !between_screens) {
+        return false; /* another shape, another canvas: not under a living screen */
     }
     /* Full screen toggled by the hotkey knocks g_fullscreen off the mode from the
        settings: then reopen even with the same settings. */
@@ -894,14 +954,37 @@ bool VideoApplyDisplaySettings(void)
         AdjustWindowRect(&g_window_rect, WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX,
                          FALSE);
     }
+    /* The canvas for it. Before the open, which logs the picture's place. */
+    const int old_canvas_w = g_canvas_w;
+    CanvasSetForOutput(width, height);
+    CanvasLogSize();
+    const bool resized = g_canvas_w != old_canvas_w;
     if (ghWindow && g_gerd) {
         if (!OpenRendererWindow()) {
+            return true;
+        }
+        if (resized && !ResizeCanvas()) {
+            ShutdownWithErrorBox("Not enough memory for the new screen size.");
             return true;
         }
         SetRendererModePair();
         ResetTransientRenderScenes();
     }
     return true;
+}
+
+bool VideoApplyDisplaySettings(void)
+{
+    s_display_settings_wait = !ApplyDisplaySettings(false);
+    return !s_display_settings_wait;
+}
+
+void VideoApplyWaitingDisplaySettings(void)
+{
+    if (s_display_settings_wait) {
+        s_display_settings_wait = false;
+        ApplyDisplaySettings(true);
+    }
 }
 
 // FUNCTION: WIZ8 0x00425ec0
@@ -968,13 +1051,21 @@ unsigned char CreateWizardryWindow(void)
     return 1;
 }
 
+/* ---- What has the size of the canvas ----
+   Made by three functions, at the start and again when the canvas changes while the game runs
+   (ResizeCanvas): the memory surface the game draws into, the layer that shows it, and the two
+   things that count in fractions of the canvas width (the square camera and the cursor's
+   brush). The split into what depends on the device and what depends on the size of the output
+   is that of Microsoft's Direct3D templates (CreateDeviceDependentResources and
+   CreateWindowSizeDependentResources). */
+static unsigned char CreateCanvasSurface(void);
+
 /* Creates the 640x480 system-memory DirectDraw surface that SurRender uses as
    its color output.  Interface identities, flags and HRESULT semantics are
    from the published DirectDraw headers; only the orchestration is Wiz8 code. */
 // FUNCTION: WIZ8 0x00426080
 unsigned char InitializePrimaryDirectDrawSurface(void)
 {
-    DDSURFACEDESC description;
     HRESULT result;
 
     result = DirectDrawCreate(NULL, &g_direct_draw, NULL);
@@ -992,6 +1083,14 @@ unsigned char InitializePrimaryDirectDrawSurface(void)
     if (result != DD_OK) {
         return 0;
     }
+    return CreateCanvasSurface();
+}
+
+/* The second half of the original's function above. */
+static unsigned char CreateCanvasSurface(void)
+{
+    DDSURFACEDESC description;
+    HRESULT result;
 
     memset(&description, 0, sizeof(description));
     description.dwSize = sizeof(description);
@@ -1025,6 +1124,44 @@ unsigned char InitializePrimaryDirectDrawSurface(void)
     DDUnlockSurface(g_primary_surface, NULL);
     CanvasNoteSideBarsCleared();
     return 1;
+}
+
+/* The counterpart of CreateCanvasSurface. */
+static void ReleaseCanvasSurface(void)
+{
+    if (g_primary_surface != 0) {
+        g_primary_surface->Release();
+        g_primary_surface = 0;
+    }
+    if (g_primary_surface1 != 0) {
+        g_primary_surface1->Release();
+        g_primary_surface1 = 0;
+    }
+}
+
+/* Mod: at the start, after the first open of the output. It may be another than the one the
+   canvas was chosen for: the ini can name a full-screen size this monitor does not have, and
+   OpenRendererWindow then goes over to borderless, the size of the monitor. The canvas follows
+   it. Of all that has the size of the canvas only the memory surface exists by then. */
+static bool MatchCanvasToFirstOutput(void)
+{
+    int width;
+    int height;
+    DisplayResolutionSetting(&width, &height);
+    if (!g_fullscreen || !DisplayBorderlessEnabled() ||
+        (width == g_screen_width && height == g_screen_height)) {
+        return true;
+    }
+    g_screen_width = width;
+    g_screen_height = height;
+    const int old_canvas_w = g_canvas_w;
+    CanvasSetForOutput(width, height);
+    CanvasLogSize();
+    if (g_canvas_w == old_canvas_w) {
+        return true;
+    }
+    ReleaseCanvasSurface();
+    return CreateCanvasSurface() != 0;
 }
 
 /* Mod: whether text starts with prefix, the letters A-Z compared without case. It stands in
@@ -1187,9 +1324,13 @@ unsigned char OpenRendererWindow(void)
             mode = g_gerd->getDisplayMode(g_screen_width, g_screen_height, g_screen_depth);
             if (mode == -1) {
                 /* Mod: the mode is not available (ini edited by hand, monitor changed) - do not
-                   quit the game, open borderless for this launch instead. */
+                   quit the game, open borderless for this launch instead (the canvas follows:
+                   MatchCanvasToFirstOutput). From a window (the full-screen key) only this
+                   output is borderless and the mode stays "window": the key leads back. */
                 unsupported = true;
-                DisplayForceMode(W8_DISPLAY_BORDERLESS);
+                if (DisplayModeSetting() == W8_DISPLAY_FULLSCREEN) {
+                    DisplayForceMode(W8_DISPLAY_BORDERLESS);
+                }
             }
         }
         SetEnvironmentVariableA("FX_GLIDE_NO_SPLASH", "1");
@@ -1492,25 +1633,38 @@ void RenderScene(srScene* scene, srCamera* camera, const int* viewport, bool pre
     if (scene == 0 || scene->getChildCount() == 0) {
         return;
     }
+    /* Wide canvas: (x + ox) * width / W; the world and sky passes (&g_viewport) span the whole
+       canvas width while Hor+ is in effect. Without a viewport: the whole canvas, which is the
+       whole output but for black bars. */
+    const SceneWindow window =
+        viewport != 0 ? MapRectToOutput(viewport[0], viewport[1], viewport[2], viewport[3],
+                                        viewport == &g_viewport.left && IsWorldViewWidened())
+                      : MapRectToOutput(0, 0, W8_GAME_W, W8_GAME_H, true);
+    const bool in_window = viewport != 0 || window.width != width || window.height != height;
+    if (in_window) {
+        g_gerd->setViewPort(window.left, window.top, window.width, window.height);
+        g_gerd->setScissor(window.left, window.top, window.width, window.height);
+    }
+    /* The camera shows the part of its plane that is in sight, for this pass only: the game reads
+       the whole plane (picking, sprites, visibility). */
+    const bool cut = window.from > 0.0 || window.to < 1.0;
+    srCamera::Rect whole_plane;
+    double plane_depth = 1.0;
+    if (cut) {
+        camera->getViewPlane(whole_plane, plane_depth);
+        srCamera::Rect plane = whole_plane;
+        plane.left = whole_plane.left + (whole_plane.right - whole_plane.left) * window.from;
+        plane.right = whole_plane.left + (whole_plane.right - whole_plane.left) * window.to;
+        camera->setViewPlane(plane, plane_depth);
+    }
     if (viewport != 0) {
-        /* Wide canvas: (x + ox) * width / W; the world and sky passes
-           (&g_viewport) span the whole canvas width while Hor+ is in effect. */
-        w8_ulong mapped[4];
-        MapRectToOutput(viewport[0], viewport[1], viewport[2], viewport[3], width, height,
-                        viewport == &g_viewport.left && IsWorldViewWidened(), mapped);
-        w8_ulong left = mapped[0];
-        w8_ulong top = mapped[1];
-        w8_ulong viewport_width = mapped[2];
-        w8_ulong viewport_height = mapped[3];
-        g_gerd->setViewPort(left, top, viewport_width, viewport_height);
-        g_gerd->setScissor(left, top, viewport_width, viewport_height);
 #ifdef WIZ8_RUNTIME_TESTS
         if (g_world != 0 && scene == g_world->static_scene) {
             RuntimeWorldRenderData data = ObserveWorldRenderState();
-            data.applied_viewport[0] = left;
-            data.applied_viewport[1] = top;
-            data.applied_viewport[2] = viewport_width;
-            data.applied_viewport[3] = viewport_height;
+            data.applied_viewport[0] = window.left;
+            data.applied_viewport[1] = window.top;
+            data.applied_viewport[2] = window.width;
+            data.applied_viewport[3] = window.height;
             RuntimeObserveWorld(RUNTIME_WORLD_VIEWPORT_APPLIED, data);
         }
 #endif
@@ -1527,7 +1681,10 @@ void RenderScene(srScene* scene, srCamera* camera, const int* viewport, bool pre
     }
     scene->render(*g_gerd, camera);
     g_gerd->flushRenderers();
-    if (viewport != 0) {
+    if (cut) {
+        camera->setViewPlane(whole_plane, plane_depth);
+    }
+    if (in_window) {
         g_gerd->setViewPort(0, 0, width, height);
         g_gerd->setScissor(0, 0, width, height);
     }
@@ -1664,10 +1821,8 @@ void RenderFrame(void)
         w8_ulong width = g_gerd->getWidth();
         /* Wide canvas: the world area as RenderScene draws it (full canvas
            width under Hor+), so the widened rows get the fog clear too. */
-        w8_ulong mapped[4];
-        MapRectToOutput(g_viewport.left, g_viewport.top, g_viewport.right, g_viewport.bottom,
-                        width, height, IsWorldViewWidened(), mapped);
-        g_gerd->setScissor(mapped[0], mapped[1], mapped[2], mapped[3]);
+        const SceneWindow window = WorldWindow();
+        g_gerd->setScissor(window.left, window.top, window.width, window.height);
         g_gerd->clear(srFlags<srGERD::e_buffer>(srGERD::BUFFER_COLOR | srGERD::BUFFER_DEPTH));
         g_gerd->setScissor(0, 0, width, height);
     }
@@ -1713,6 +1868,13 @@ void RenderFrame(void)
                 double cursor_x = g_cursor_hotspot_x + g_cursor_width;
                 pick.position.x = static_cast<float>(
                     2.0 * (cursor_x - left_edge) / (right_edge - left_edge) - 1.0);
+            }
+            const SceneWindow window = WorldWindow();
+            if (window.from > 0.0 || window.to < 1.0) {
+                /* RenderScene draws only this part of the plane over -1..1 */
+                const double across = (pick.position.x + 1.0) / 2;
+                pick.position.x = static_cast<float>(
+                    2.0 * (across - window.from) / (window.to - window.from) - 1.0);
             }
             pick.position.y = -static_cast<float>(g_cursor_hotspot_y - half_height -
                                                   g_viewport.top + g_cursor_height) /
@@ -2158,11 +2320,34 @@ static void MoveSystemCursor(int x, int y)
     SetSystemCursorToCanvas(x, y);
 }
 
+/* The cursor's brush over g_mouse_surface (extent x extent pixels), which keeps its picture:
+   the second half of the original's function below, also used when the canvas gets another
+   width, of which the brush is a fraction. */
+static void MakeCursorBrush(int extent, const char* name)
+{
+    g_cursor_node->release();
+    g_cursor_texture->release();
+    const float mapping_scale = g_surface_scale / extent;
+    /* Wide canvas: brush width as a fraction of W; position in canvas pixels. */
+    g_cursor_node =
+        MakePolygonBrush(g_cursor_scene, g_mouse_surface, extent / static_cast<double>(g_canvas_w),
+                         extent / 480.0, mapping_scale, mapping_scale, 1.0f, 1.0f, 1);
+    g_cursor_node->setName(name);
+    PositionMouseCursor(g_cursor_canvas_x, g_cursor_canvas_y, false);
+    g_cursor_model = static_cast<srMeshModel*>(g_cursor_node->getModel());
+    g_cursor_model->enable(srMeshModel::CONTROL_SORTED_RENDERING);
+    g_cursor_model->setSortBias(-100000.0f);
+    g_cursor_model->setName("Mouse Cursor Mesh");
+    g_cursor_texture = static_cast<srTexture*>(g_cursor_model->getTexture(0, 0));
+    g_cursor_texture->setWrapS(srTextureIFace::WRAP_CLAMP);
+    g_cursor_texture->setWrapT(srTextureIFace::WRAP_CLAMP);
+    g_cursor_texture->addReference();
+}
+
 // FUNCTION: WIZ8 0x00427c90
 BOOLEAN ResizeMouseCursorSurface(int width, int height)
 {
     int extent;
-    float mapping_scale;
 
     if (g_cursor_image_width == width && g_cursor_image_height == height) {
         return TRUE;
@@ -2183,23 +2368,7 @@ BOOLEAN ResizeMouseCursorSurface(int width, int height)
     if (!g_mouse_surface->resize(extent, extent)) {
         return FALSE;
     }
-    g_cursor_node->release();
-    g_cursor_texture->release();
-    mapping_scale = g_surface_scale / extent;
-    /* Wide canvas: brush width as a fraction of W; position in canvas pixels. */
-    g_cursor_node =
-        MakePolygonBrush(g_cursor_scene, g_mouse_surface, extent / static_cast<double>(g_canvas_w),
-                         extent / 480.0, mapping_scale, mapping_scale, 1.0f, 1.0f, 1);
-    g_cursor_node->setName("MouseResize");
-    PositionMouseCursor(g_cursor_canvas_x, g_cursor_canvas_y, false);
-    g_cursor_model = static_cast<srMeshModel*>(g_cursor_node->getModel());
-    g_cursor_model->enable(srMeshModel::CONTROL_SORTED_RENDERING);
-    g_cursor_model->setSortBias(-100000.0f);
-    g_cursor_model->setName("Mouse Cursor Mesh");
-    g_cursor_texture = static_cast<srTexture*>(g_cursor_model->getTexture(0, 0));
-    g_cursor_texture->setWrapS(srTextureIFace::WRAP_CLAMP);
-    g_cursor_texture->setWrapT(srTextureIFace::WRAP_CLAMP);
-    g_cursor_texture->addReference();
+    MakeCursorBrush(extent, "MouseResize");
     return TRUE;
 }
 
@@ -2419,6 +2588,13 @@ void SyncSystemCursor(void)
             ShowCursor(FALSE);
         }
         return;
+    }
+
+    /* Mod: a window left for full screen while the pointer was outside it: the original leaves
+       the system cursor visible over its own there. */
+    if (g_system_cursor_visible) {
+        g_system_cursor_visible = false;
+        ShowCursor(FALSE);
     }
 
     /* Wide canvas: screen pixels -> canvas pixels first (render output is
@@ -2648,14 +2824,17 @@ static void InvalidateCanvasRegion(int left, int top, int right, int bottom, uns
 
     cell_flags = 0;
     if (g_page_full_redraw[g_active_page] == 0) {
-        clipped_right = g_canvas_w;
+        /* To the end of the last cell: the canvas may stop inside it (W = 854), and a region is
+           walked in steps of a cell from its own left edge. */
+        const int cells_end = g_canvas_cols * W8_DIRTY_CELL;
+        clipped_right = cells_end;
         /* The low clamp is a conditional expression because the original is
            branchless there and branches on the high one, and it is written
            <= 0 rather than < 1: the two are the same test and VC6 encodes them
            differently, setle against setl. */
         clipped_left = left <= 0 ? 0 : left;
         if (static_cast<int>(clipped_left) > g_canvas_w - 1) {
-            clipped_left = g_canvas_w;
+            clipped_left = cells_end;
         }
         top = top <= 0 ? 0 : top;
         if (top > 0x1df) {
@@ -2664,7 +2843,7 @@ static void InvalidateCanvasRegion(int left, int top, int right, int bottom, uns
         /* Rounded up to the next cell boundary, with C's truncating division so
            a negative right edge collapses rather than wrapping. */
         right = ((right + 7) / 8) * 8;
-        if (right <= 0 || right < g_canvas_w) {
+        if (right <= 0 || right < cells_end) {
             clipped_right = right <= 0 ? 0 : right;
         }
         bottom = ((bottom + 7) / 8) * 8;
@@ -2759,7 +2938,7 @@ void InvalidateCanvasSideBars(unsigned int flags)
    If the renderer cannot handle that size - 128, as before. */
 int SurfaceTileExtent(int width, int height)
 {
-    static int logged;
+    static int logged_width; /* W may change while the game runs: then once more */
     int extent = 0x80;
     if (!DisplaySingleTexture2DEnabled() || g_gerd == 0) {
         return extent;
@@ -2771,7 +2950,7 @@ int SurfaceTileExtent(int width, int height)
     w8_long max_width = g_gerd->getMaxTextureWidth();
     w8_long max_height = g_gerd->getMaxTextureHeight();
     bool fits = max_width >= extent && max_height >= extent;
-    if (!logged) {
+    if (logged_width != width) {
         char text[160];
         _snprintf(text, sizeof(text),
                   "[Display] SingleTexture2D: %dx%d layer -> %s %dx%d (renderer max %ldx%ld)",
@@ -2779,7 +2958,7 @@ int SurfaceTileExtent(int width, int height)
                   extent, extent, static_cast<long>(max_width), static_cast<long>(max_height));
         text[sizeof(text) - 1] = '\0';
         CanvasLogLine(text);
-        logged = 1;
+        logged_width = width;
     }
     return fits ? extent : 0x80;
 }
@@ -2873,17 +3052,13 @@ static void DrawHudFrame(int left, int top, int right, int bottom)
     if (frame == 0) {
         return;
     }
-    /* The picture is as wide as the widest canvas: its left part lies at the canvas's left edge,
-       its right part at the right one. */
-    const int sides[2][3] = {{0, hud_left, 0},
-                             {hud_right, g_canvas_w, W8_CANVAS_MAX_W - g_canvas_w}};
+    const int sides[2][2] = {{0, hud_left}, {hud_right, g_canvas_w}};
     for (int side = 0; side < 2; ++side) {
         const int first = left > sides[side][0] ? left : sides[side][0];
         const int end = right < sides[side][1] ? right : sides[side][1];
         for (int y = top; y < bottom; ++y) {
             unsigned short* row = s_display_pixels + static_cast<size_t>(y) * g_canvas_w;
-            const unsigned short* art =
-                frame + static_cast<size_t>(y) * W8_CANVAS_MAX_W + sides[side][2];
+            const unsigned short* art = frame + static_cast<size_t>(y) * g_canvas_w;
             for (int x = first; x < end; ++x) {
                 if ((row[x] & 0x8000) == 0 && art[x] != 0) {
                     row[x] = side == 1 ? ShadeHudFrame(art[x], x - hud_right) : art[x];
@@ -3197,10 +3372,8 @@ void SetAutomapScaledViewport(int left, int top, int right, int bottom)
     }
     /* Wide canvas: map through the centered window; the automap's own view
        plane replaces any Hor+ widening, so the world is drawn narrow again. */
-    w8_ulong mapped[4];
-    MapRectToOutput(left, top, right, bottom, g_gerd->getWidth(), g_gerd->getHeight(), false,
-                    mapped);
-    g_gerd->setViewPort(mapped[0], mapped[1], mapped[2], mapped[3]);
+    const SceneWindow window = MapRectToOutput(left, top, right, bottom, false);
+    g_gerd->setViewPort(window.left, window.top, window.width, window.height);
     g_hor_plus_widened = false;
     EndViewUnderHud();
     g_viewport.left = left;
@@ -3535,10 +3708,84 @@ unsigned char InitializeMouseSurface(void)
     return 1;
 }
 
+static void SetSquareCameraPlane(void)
+{
+    srCamera::Rect view;
+    view.left = 0.0;
+    view.bottom = 0.0;
+    view.right = 1.0;
+    /* Wide canvas: equal units on both axes = 480/W (retail 0.75 = 480/640). */
+    view.top = g_canvas_w == 640 ? 0.75 : CanvasSquareTop();
+    g_square_camera->setViewPlane(view, 1.0);
+}
+
+/* The two views of the canvas the renderer works with, over the surface made by
+   CreateCanvasSurface. */
+static bool CreateCanvasColorSurfaces(void)
+{
+    DDSURFACEDESC surface_description;
+
+    memset(&surface_description, 0, sizeof(surface_description));
+    surface_description.dwSize = sizeof(surface_description);
+    DDLockSurface(g_primary_surface, 0, &surface_description, 0, 0);
+    DDUnlockSurface(g_primary_surface, 0);
+    /* Wide canvas: the renderer-side view of the whole W x 480 surface; the
+       tiler makes W/128 columns (856 needs a partial 7th, like the partial
+       4th row 480/128 retail already has). */
+    /* Mod (window zone layout): the 2D texture takes pixels from a separate display
+       buffer (FlushDirtyTiles composites it from the DD surface); the game's direct writes
+       to the surface (DrawColorSurface) go through g_work_color_surface. */
+    const size_t pixels = static_cast<size_t>(g_canvas_w) * 480;
+    delete[] s_display_pixels;
+    delete[] s_clean_pixels;
+    s_display_pixels = new unsigned short[pixels];
+    s_clean_pixels = new unsigned short[pixels];
+    if (s_display_pixels == 0 || s_clean_pixels == 0) {
+        return false; /* the game's operator new returns 0, it does not throw */
+    }
+    memset(s_display_pixels, 0, pixels * 2);
+    memset(s_clean_pixels, 0, pixels * 2);
+    ReleaseRendererObject(g_work_color_surface);
+    g_work_color_surface = SR_NEW(W8ColorSurface)(
+        srPixelConvert::SURFACE_ARGB1555, surface_description.lpSurface,
+        static_cast<w8_ulong>(g_canvas_w), 480UL, static_cast<w8_ulong>(surface_description.lPitch));
+    g_primary_color_surface =
+        SR_NEW(W8ColorSurface)(srPixelConvert::SURFACE_ARGB1555, s_display_pixels,
+                               static_cast<w8_ulong>(g_canvas_w), 480UL,
+                               static_cast<w8_ulong>(g_canvas_w) * 2);
+    return g_primary_color_surface != 0 && g_work_color_surface != 0;
+}
+
+/* The canvas has another width (CanvasSetForOutput) while the game runs: makes everything of
+   its size anew. Called between two screens (GameLoop), so nothing drawn is lost: the next
+   screen lays itself out and draws from the start. */
+static bool ResizeCanvas(void)
+{
+    ReleaseCanvasSurface();
+    if (!CreateCanvasSurface()) {
+        return false;
+    }
+    /* The layer's textures hold the old view until they get the new one. */
+    srColorSurface* const old_view = g_primary_color_surface;
+    if (!CreateCanvasColorSurfaces()) {
+        return false;
+    }
+    g_surface_node->setSource(g_primary_color_surface, g_canvas_w, 480,
+                              SurfaceTileExtent(g_canvas_w, 480));
+    old_view->release();
+    if (!SetPrimaryVideoSurfaces()) { /* SGP's FRAME_BUFFER */
+        return false;
+    }
+    SetClippingRegionAndImageWidth(CanvasFrameBufferPitch(), 0, 0, 0x280, 0x1e0);
+    SetSquareCameraPlane();
+    MakeCursorBrush(g_mouse_surface->getWidth(), "MouseCanvas");
+    ResetVideoFrameState();
+    return true;
+}
+
 // FUNCTION: WIZ8 0x00423500
 unsigned char InitializeRendererSceneObjects(void)
 {
-    DDSURFACEDESC surface_description;
     srCamera::Rect view;
     srMaterial* material;
     srVector4T<float> material_value;
@@ -3603,12 +3850,7 @@ unsigned char InitializeRendererSceneObjects(void)
     g_square_camera->setClipRange(0.01, 2.0);
     g_square_camera->setLocation(0.0, 0.0, -1.0);
     g_square_camera->setRotation(0.0, 0.0, 0.0);
-    view.left = 0.0;
-    view.bottom = 0.0;
-    view.right = 1.0;
-    /* Wide canvas: equal units on both axes = 480/W (retail 0.75 = 480/640). */
-    view.top = g_canvas_w == 640 ? 0.75 : CanvasSquareTop();
-    g_square_camera->setViewPlane(view, 1.0);
+    SetSquareCameraPlane();
     g_square_camera->setEnvironmentRange(0.0f, 0.0f);
 
     material = SR_NEW(srMaterial);
@@ -3631,31 +3873,7 @@ unsigned char InitializeRendererSceneObjects(void)
     g_dirty_tile_count = 0;
     g_viewport.bottom = 0;
 
-    memset(&surface_description, 0, sizeof(surface_description));
-    surface_description.dwSize = sizeof(surface_description);
-    DDLockSurface(g_primary_surface, 0, &surface_description, 0, 0);
-    DDUnlockSurface(g_primary_surface, 0);
-    /* Wide canvas: the renderer-side view of the whole W x 480 surface; the
-       tiler makes W/128 columns (856 needs a partial 7th, like the partial
-       4th row 480/128 retail already has). */
-    /* Mod (window zone layout): the 2D texture takes pixels from a separate display
-       buffer (FlushDirtyTiles composites it from the DD surface); the game's direct writes
-       to the surface (DrawColorSurface) go through g_work_color_surface. */
-    if (s_display_pixels == 0) {
-        s_display_pixels = new unsigned short[static_cast<size_t>(g_canvas_w) * 480];
-        s_clean_pixels = new unsigned short[static_cast<size_t>(g_canvas_w) * 480];
-    }
-    memset(s_display_pixels, 0, static_cast<size_t>(g_canvas_w) * 480 * 2);
-    memset(s_clean_pixels, 0, static_cast<size_t>(g_canvas_w) * 480 * 2);
-    ReleaseRendererObject(g_work_color_surface);
-    g_work_color_surface = SR_NEW(W8ColorSurface)(
-        srPixelConvert::SURFACE_ARGB1555, surface_description.lpSurface,
-        static_cast<w8_ulong>(g_canvas_w), 480UL, static_cast<w8_ulong>(surface_description.lPitch));
-    g_primary_color_surface =
-        SR_NEW(W8ColorSurface)(srPixelConvert::SURFACE_ARGB1555, s_display_pixels,
-                               static_cast<w8_ulong>(g_canvas_w), 480UL,
-                               static_cast<w8_ulong>(g_canvas_w) * 2);
-    if (!g_primary_color_surface || !g_work_color_surface)
+    if (!CreateCanvasColorSurfaces())
         return 0;
 
     g_surface_node = new stSurface2D(g_primary_color_surface, g_canvas_w, 480, g_scene_overlay0,
@@ -4054,12 +4272,14 @@ void PositionToolTipNode(srNode* node, int x, int y, bool positional)
 
     if (positional && g_gerd != 0) {
         double whole;
-        w8_long width = g_gerd->getWidth();
-        double fraction = modf(width * position_x, &whole);
+        /* Wide canvas: the pixels of the picture; its left edge may lie inside a canvas column. */
+        const W8CanvasView view = ViewInRendererOutput();
+        const double width = static_cast<double>(g_canvas_w) * view.height / W8_GAME_H;
+        double fraction =
+            modf(width * position_x - view.first * view.height / W8_GAME_H, &whole);
         position_x -= fraction / width;
-        w8_long height = g_gerd->getHeight();
-        fraction = modf(height * position_y, &whole);
-        position_y -= fraction / height;
+        fraction = modf(view.height * position_y, &whole);
+        position_y -= fraction / view.height;
     }
     /* Mod (interface narrower than the canvas): the overlay camera is one unit away from its view
        plane, so a node is drawn OVERLAY_NODE_LIFT too far to the right for every unit from the
@@ -4233,6 +4453,11 @@ stModelInstance2D* CreateColoredPolygonSprite(int width, int height, const srVec
 {
     double scale_x = width * CanvasInverseWidth(); /* wide canvas: fraction of W */
     double scale_y = height * g_inverse_screen_height;
+    if (!fullscreen) {
+        /* Wide canvas: the radar's blips are drawn in the square scene, which is CanvasSquareTop()
+           high (retail 0.75). Without this a blip grows taller with the canvas. */
+        scale_y *= CanvasSquareTop() / g_double_three_quarters;
+    }
     srMeshModel* model = SR_NEW(srMeshModel)(0L, 0L);
     model->autoRelease();
 
@@ -4898,10 +5123,8 @@ void SetWorldScaledViewport(int left, int top, int right, int bottom)
     }
     {
         /* Wide canvas: same mapping as RenderScene (x + ox) * width / W. */
-        w8_ulong mapped[4];
-        MapRectToOutput(left, top, right, bottom, g_gerd->getWidth(), g_gerd->getHeight(), false,
-                        mapped);
-        g_gerd->setViewPort(mapped[0], mapped[1], mapped[2], mapped[3]);
+        const SceneWindow window = MapRectToOutput(left, top, right, bottom, false);
+        g_gerd->setViewPort(window.left, window.top, window.width, window.height);
     }
 store:
     g_hor_plus_widened = false; /* wide canvas: g_viewport no longer SetViewport's */

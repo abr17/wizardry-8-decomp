@@ -72,14 +72,19 @@ void DrawMainGameRoof(void);
 
 /* Close the gaps between the edge parts of the HUD and its 16:9 middle. The band is one of
    the rows of the HUD: the bottom panel with the log or with a subscreen, the bottom line.
-   Up to 16:9 there are no gaps and nothing is drawn. */
+   Up to 16:9 there are no gaps and nothing is drawn. left_too: false - the right gap alone. */
 enum W8HudGapBand {
     W8_HUD_GAP_LOG = 0,       /* between radar / formation board and the message log */
     W8_HUD_GAP_SUBSCREEN = 1, /* between the side strips and a bottom-panel subscreen */
     W8_HUD_GAP_BOTTOM = 2,    /* the bottom line, on both sides of the caption */
     W8_HUD_GAP_ROOF = 3       /* the top bar, on both sides of the turn bar */
 };
-void DrawHudGaps(int band);
+void DrawHudGaps(int band, bool left_too = true);
+
+/* The plate of the bottom line's caption (the character's name) without its text: the original's
+   185 px stretched by 2*ox, with the stone at its right, which begins on the plate's last
+   column. The stone at its left is not drawn again: an open attack menu may lie over it. */
+void DrawCaptionPlate(void);
 
 /* Combat round progress bar on the roof (image 0x8d, 286x13 at 177,2), filled to percent.
    The roof recess under it is widened by 2*ox (DrawMainGameRoof, ox = CanvasHudOx), so the bar

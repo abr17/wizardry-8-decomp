@@ -48,7 +48,8 @@ bool ModernMapDragging(void);
    formation board surfaces leaked on every redraw (in the transplanted RefreshRadarMap /
    RefreshFormationBoard, MGSRadarMap.cpp / MGSFormation.cpp), and wall pieces missing near
    the edge of a region-grid cell (the next cells' region-link lists, in the transplanted
-   W8Octree::CollectVisibleCells, Octree.cpp). Read once and cached; the setter writes the
+   W8Octree::CollectVisibleCells, Octree.cpp), and the gameplay bugs listed in
+   OriginalFixes.cpp, 6. Read once and cached; the setter writes the
    ini and applies at once. Install: HybridInstall, once; patches the original code over its
    exact bytes and returns a line for wiz8hy.log. */
 bool ExperimentalOriginalFixesEnabled(void);

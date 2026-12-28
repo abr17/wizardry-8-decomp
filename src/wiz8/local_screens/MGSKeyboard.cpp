@@ -473,6 +473,11 @@ void DispatchMGSCommand(W8MGSCommand command)
                 break;
             }
         }
+        /* Mod fix (original's bug): no save while the ending's monster is dying */
+        if (EndingDeathPending()) {
+            ShowNotice(W8_FONT_PALETTE_BEIGE, gppStringList[0x6f6]);
+            break;
+        }
         SelectQuickSaveSlotForWrite(slot_name);
         if (SaveGame(slot_name, 0)) {
             SetLastSaveName(ConvertStringToWide(slot_name));

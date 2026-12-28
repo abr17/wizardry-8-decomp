@@ -38,6 +38,7 @@
 #include "wiz8/local_screens/MGSFormation.h"
 #include "wiz8/local_screens/MGSPortraitCombat.h"
 #include "wiz8/local_screens/MGSSpellCasting.h"
+#include "wiz8/local_screens/MGSSpellIcons.h"
 #include "wiz8/local_screens/MGSUseItemSelect.h"
 #include "wiz8/local_screens/Screens.h"
 #include "wiz8/npc_interaction.h"
@@ -536,6 +537,27 @@ unsigned char CreateRoofButtons(void)
     return 1;
 }
 
+/* Mod, a fault of the original: the pictures of the party's spell icons are 19 rows high, the
+   roof they lie on is 18. Their last row lies on the 3D view, where the roof does not cover it,
+   so a black line stayed there when the spells were over. It is given back to the view here,
+   before the icons still in force are drawn anew (RefreshSpellIconHudRows). */
+static void ClearRowUnderSpellIcons(void)
+{
+    const int mode = g_level_block->camera_mode;
+    if (g_spell_icon_count == 0 || mode < 0 || mode > 6) {
+        return;
+    }
+    const W8ScreenRect& view = g_viewport_modes[mode];
+    /* The pictures, 19 px wide, lie side by side from the right edge leftwards. */
+    const int left = 0x280 - 0x13 * static_cast<int>(g_spell_icon_count);
+    if (left >= view.right) {
+        return;
+    }
+    CanvasDrawScope scope(W8_ANCHOR_RIGHT); /* as the strip itself */
+    ClearSurfaceRect(left, view.top, view.right, view.top + 1);
+    InvalidateRegion(left, view.top, view.right, view.top + 1, 0);
+}
+
 /* Draw the roof chrome strip, mark each roof button dirty, sync enable/press
    state, and raise redraw bit 0x100000 for the second pass. */
 // FUNCTION: WIZ8 0x00598060
@@ -545,6 +567,7 @@ void RedrawRoofButtons(void)
        (left end with the view buttons at the left edge, right end with the
        spell-icon strip at the right, the turn bar in the middle). */
     DrawMainGameRoof();
+    ClearRowUnderSpellIcons();
     for (int index = 0; index < 3; ++index) {
         g_roof_buttons[index]->m_dirty = true;
     }
@@ -969,9 +992,9 @@ void DrawSubMenuCharacterAction(void)
     SetFont(g_smfnt_font);
     row = &g_status.buffers.XChar[slot];
     SetFontObjectPalette16BPP(g_smfnt_font, g_font_state_palettes[row->party_order_index]);
-    /* Wide canvas layout A: the caption plate (185 px) stretched by 2*ox; the
-       centered text below stays centered (game x is the canvas center). */
-    DrawCatalogImageWide(0x7e, 0, 6, 0x157, 0x1c2, 0xb9, 0x54, 0x64, true);
+    /* Wide canvas layout A: the plate gets wider on both sides alike, so the centered
+       text below stays centered (game x is the canvas center). */
+    DrawCaptionPlate();
     character = &g_status.buffers.Char[slot];
     swprintf(text, L"%s - %s", character->name,
              gppStringList[g_profession_name_message_ids[character->iProfession]]);
@@ -1157,8 +1180,8 @@ void RedrawSubMenuButtons(void)
         DrawCatalogImageAndInvalidate(FRAME_BUFFER, 0x7e, 0, 5, 0x124, 0x1c2,
                                       VO_BLT_SRCTRANSPARENCY, 0);
     }
-    DrawCatalogImageWide(0x7e, 0, 6, 0x157, 0x1c2, 0xb9, 0x54, 0x64, true); /* caption, wide */
     DrawHudGaps(W8_HUD_GAP_BOTTOM);
+    DrawCaptionPlate();
     if (g_status.buffers.XChar[g_status.selected_character].fOccupied) {
         DrawSubMenuCharacterAction();
     }

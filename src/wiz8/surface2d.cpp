@@ -2,6 +2,7 @@
 
 #include "surrender/srCore.h"
 #include "surrender/srGERD.h"
+#include "wiz8/canvas.h"
 #include "wiz8/float_constants.h"
 
 stTexture2D::stTexture2D()
@@ -160,6 +161,43 @@ stSurface2D::~stSurface2D()
     delete[] tiles;
 }
 
+void stSurface2D::setSource(srColorSurfaceIFace* source, int source_width, int source_height,
+                            int tile_extent)
+{
+    const float kept_scale = scale;
+    setScale(0.0f); /* counted in tiles of the old size */
+    for (int index = 0; index < tile_count; ++index) {
+        tiles[index]->release();
+    }
+    delete[] tiles;
+
+    source_surface = source;
+    width = source_width;
+    height = source_height;
+    tile_size = tile_extent;
+    columns = (source_width + tile_extent - 1) / tile_extent;
+    rows = (source_height + tile_extent - 1) / tile_extent;
+    tile_count = columns * rows;
+    tile_u = tile_extent / static_cast<float>(source_width);
+    tile_v = tile_extent / static_cast<float>(source_height);
+    tiles = new stTexture2D*[tile_count];
+    for (int index = 0; index < tile_count; ++index) {
+        stTexture2D* texture = new stTexture2D;
+        texture->surface = source;
+        texture->texture_dimensions_.width = tile_extent;
+        texture->texture_dimensions_.height = tile_extent;
+        texture->left = index % columns * tile_extent;
+        texture->top = index / columns * tile_extent;
+        texture->right = texture->left + tile_extent;
+        texture->bottom = texture->top + tile_extent;
+        texture->setWrapS(srTextureIFace::WRAP_CLAMP);
+        texture->setWrapT(srTextureIFace::WRAP_CLAMP);
+        tiles[index] = texture;
+    }
+    setScale(kept_scale);
+    setAlphaTestEnabled((shader_bits & srShader::MASK_ALPHATEST) != 0); /* the tiles' hints */
+}
+
 // FUNCTION: WIZ8 0x004D6540
 void stSurface2D::traverse(TraverseInfo& info)
 {
@@ -199,7 +237,13 @@ void stSurface2D::DrawTiles(srGERD* renderer)
     renderer->matrixMode(srGERD::MATRIX_PROJECTION);
     renderer->pushMatrix();
     renderer->loadIdentity();
-    renderer->ortho(0.0, 1.0, 1.0, 0.0, 0.0, 1.0);
+    /* Mod (wide canvas): only the part of the canvas's width that is in sight, over the
+       viewport RenderScene has set for it. */
+    W8CanvasView view;
+    CanvasViewInOutput(static_cast<int>(renderer->getWidth()),
+                       static_cast<int>(renderer->getHeight()), &view);
+    const double unseen = view.first / g_canvas_w;
+    renderer->ortho(unseen, 1.0 - unseen, 1.0, 0.0, 0.0, 1.0);
     renderer->setVertexArrayMask(srFlags<srRendererDefs::e_vertexArray>(vertex_array_mask));
     renderer->setClipState(srFlags<srRendererDefs::e_clip>(0x3f)); /* CLIP_LEFT..CLIP_FAR */
     renderer->setCullMode(srGERD::CULL_NONE);

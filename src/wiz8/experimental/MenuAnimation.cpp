@@ -172,10 +172,10 @@ bool ParseAvi(unsigned int size)
         }
         pos = body + length + (length & 1);
     }
-    if (!zmbv || width < g_canvas_w || width > MAX_VIDEO_W || height != VIDEO_H || s_frames == 0) {
+    if (!zmbv || width < g_canvas_w - 2 || width > MAX_VIDEO_W || height != VIDEO_H || s_frames == 0) {
         char text[160];
         wsprintfA(text, "MENU_ANIM.AVI: need ZMBV %d..%dx%d, file is %s %dx%d with %d frames",
-                  g_canvas_w, MAX_VIDEO_W, VIDEO_H, zmbv ? "ZMBV" : "not ZMBV", width, height,
+                  g_canvas_w - 2, MAX_VIDEO_W, VIDEO_H, zmbv ? "ZMBV" : "not ZMBV", width, height,
                   s_frames);
         Log(text);
         return false;
@@ -618,16 +618,26 @@ bool MakeItemImages(void)
 /* ---------------- drawing ---------------- */
 
 /* Copy the decoded picture to the canvas: the rectangle [x0, x1) x [y0, y1) in canvas
-   coordinates (the picture is centred on the canvas). */
+   coordinates (the picture is centred on the canvas). The widest canvas has one column more on
+   each side than the picture, and the most of it lies beyond the screen's edge: the outermost
+   column is repeated there. */
 void BlitPicture(unsigned char* surface, unsigned int pitch, int x0, int y0, int x1, int y1)
 {
     const unsigned short* picture = s_buffer[s_current];
-    int shift = (s_video_w - g_canvas_w) / 2;
+    const int shift = (s_video_w - g_canvas_w) / 2;
+    const int first = x0 + shift < 0 ? -shift : x0;
+    const int end = x1 + shift > s_video_w ? s_video_w - shift : x1;
     for (int y = y0; y < y1; ++y) {
         const unsigned short* src = picture + (y + BORDER) * s_pitch + BORDER + shift;
         unsigned short* dst = reinterpret_cast<unsigned short*>(surface + static_cast<size_t>(y) * pitch);
-        for (int x = x0; x < x1; ++x) {
+        for (int x = first; x < end; ++x) {
             dst[x] = s_lut[src[x]];
+        }
+        for (int x = x0; x < first; ++x) {
+            dst[x] = s_lut[src[first]];
+        }
+        for (int x = end; x < x1; ++x) {
+            dst[x] = s_lut[src[end - 1]];
         }
     }
 }

@@ -70,6 +70,7 @@
 #include "wiz8/local_code/Targeting.h"
 #include "wiz8/xstatus.h"
 #include "wiz8/sr_api.h"
+#include "wiz8/experimental.h" /* mod: ExperimentalOriginalFixesEnabled */
 
 #include "FileMan.h"
 
@@ -2447,8 +2448,12 @@ void EndScriptedPortraitPick(int party_slot)
     SetFact(W8_FACT_ALSEDEXUS_SACRIFICE_NOT_DRESSED, 0, false);
     SetFact(W8_FACT_ALSEDEXUS_SACRIFICE_NOT_ABLE, 0, false);
     for (slot = 0; slot < 8; ++slot) {
+        /* Mod fix (original's bug, OriginalFixes): Al-Sedexus refuses a woman while the party has
+           a man, but a recruited man (npc_index != -1) is refused too, below, so a party of women
+           with one recruited man could not go on. Only men she can take count. */
         if (g_status.buffers.XChar[slot].fOccupied &&
-            g_status.buffers.Char[slot].gender != W8_GENDER_FEMALE) {
+            g_status.buffers.Char[slot].gender != W8_GENDER_FEMALE &&
+            !(g_status.buffers.XChar[slot].npc_index != -1 && ExperimentalOriginalFixesEnabled())) {
             other_gender_present = true;
             break;
         }
